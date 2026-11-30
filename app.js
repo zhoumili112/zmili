@@ -156,7 +156,7 @@ function moveCalendar(step) {
   renderCalendar();
 }
 
-const icons = { 吃喝: "餐", 购物: "购", 日用: "用", 出行: "行", 娱乐: "乐", 生活费: "生", 兼职: "工", 其他: "·" };
+const icons = { 餐饮: "餐", 水电: "水", 日常: "日", 生活费: "生", 兼职: "工", 其他: "·" };
 function transactionRow(entry) {
   const category = categoryFor(entry.type, entry.category);
   const row = button(undefined, () => openEntry(entry), "transaction");
@@ -230,7 +230,7 @@ function renderTasks() {
           if (!rule || previous.entries.some(entry => samePayment(entry, rule, occurrence))) return;
           const due = billDate(rule, occurrence);
           const today = localDate();
-          const entry = { id: id(), type: "expense", category: rule.category, date: due > today ? today : due,
+          const entry = { id: id(), type: "expense", category: categoryFor("expense", rule.category), date: due > today ? today : due,
             cents: rule.cents, note: rule.name, billId: rule.id, billMonth: occurrence };
           added = true;
           return { ...previous, entries: [...previous.entries, entry], added: previous.added + 1 };
@@ -356,12 +356,12 @@ function previewAmount() {
   $("amount-result").textContent = amount === null ? "" : `= ${money(amount)}`;
 }
 
-function fillEntry(entry, keepType = false) {
+function fillEntry(entry, keepType = false, quickCategory) {
   const type = entry?.type || (keepType ? entryType() : "expense");
   editing = entry?.id || null;
   $("entry-form").reset();
   $("entry-form").elements["entry-type"].value = type;
-  $("entry-title").textContent = entry ? "编辑流水" : "记一笔";
+  $("entry-title").textContent = entry ? "编辑流水" : quickCategory ? `${quickCategory}支出` : "记一笔";
   $("delete-entry").hidden = !entry;
   $("entry-amount").value = entry ? (entry.cents / 100).toFixed(2) : "";
   $("entry-date").value = entry?.date || localDate();
@@ -369,7 +369,7 @@ function fillEntry(entry, keepType = false) {
   $("entry-error").textContent = "";
   $("aa-on").checked = Boolean(entry?.aaCents);
   $("aa-amount").value = entry?.aaCents ? (entry.aaCents / 100).toFixed(2) : "";
-  renderCategories(entry ? categoryFor(type, entry.category) : undefined);
+  renderCategories(entry ? categoryFor(type, entry.category) : quickCategory);
   renderAA();
   previewAmount();
   const notes = [...new Set([...state.entries].reverse().map(item => item.note.trim()).filter(Boolean))].slice(0, 6);
@@ -377,8 +377,10 @@ function fillEntry(entry, keepType = false) {
   $("recent-notes").replaceChildren(...notes.map(note => button(note, () => { $("entry-note").value = note; })));
 }
 
-function openEntry(entry) {
-  fillEntry(entry);
+function openEntry(entry, quickCategory) {
+  $("entry").dataset.mode = quickCategory ? "quick" : "full";
+  $("save-another").type = quickCategory ? "button" : "submit";
+  fillEntry(entry, false, quickCategory);
   $("entry").showModal();
   $("entry-amount").focus();
 }
@@ -394,7 +396,7 @@ async function saveEntry(event) {
     await operate(control, async () => {
       const type = entryType();
       const cents = amountCents($("entry-amount").value, true);
-      const date = $("entry-date").value;
+      const date = $("entry").dataset.mode === "quick" ? localDate() : $("entry-date").value;
       const aa = type === "expense" && $("aa-on").checked;
       const aaCents = aa ? amountCents($("aa-amount").value) : null;
       if (cents === null) throw new Error("请输入有效金额或算式，例如 15+8。");
@@ -434,7 +436,7 @@ function resetBillForm(bill) {
   $("bill-name").value = bill?.name || "";
   $("bill-day").value = bill?.day || "";
   $("bill-amount").value = bill ? (bill.cents / 100).toFixed(2) : "";
-  $("bill-category").value = bill?.category || "其他";
+  $("bill-category").value = bill ? categoryFor("expense", bill.category) : "日常";
   $("bill-cancel").hidden = !bill;
   $("bill-error").textContent = "";
 }
@@ -522,6 +524,11 @@ function setupFilters() {
 }
 
 setupFilters();
+$("quick-expenses").replaceChildren(...categories.expense.map(category => {
+  const shortcut = button(category, () => openEntry(undefined, category));
+  shortcut.setAttribute("aria-haspopup", "dialog");
+  return shortcut;
+}));
 try {
   state = loadState();
 } catch {
@@ -568,6 +575,7 @@ for (const control of $("entry").querySelectorAll("[data-operator]")) control.ad
 });
 for (const control of document.querySelectorAll("[data-close]")) control.addEventListener("click", () => $(control.dataset.close).close());
 $("tools-open").addEventListener("click", () => $("tools").showModal());
+$("budget-daily").addEventListener("click", () => openTool("budget-dialog"));
 for (const control of $("tools").querySelectorAll("[data-tool]")) control.addEventListener("click", () => openTool(control.dataset.tool));
 $("budget-month").addEventListener("change", showBudgetAmount);
 $("budget-form").addEventListener("submit", event => {

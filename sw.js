@@ -1,9 +1,9 @@
 "use strict";
 
 const prefix = "zmili-app-shell-";
-const cacheName = prefix + "11";
+const cacheName = prefix + "12";
 const home = new URL("./index.html", self.registration.scope).href;
-const assetUrls = ["./styles.css?v=11", "./ledger-data.js?v=11", "./app.js?v=11", "./manifest.json",
+const assetUrls = ["./styles.css?v=12", "./ledger-data.js?v=12", "./app.js?v=12", "./manifest.json",
   "./icon-192.png", "./icon-512.png"].map(path => new URL(path, self.registration.scope).href);
 
 self.addEventListener("install", event => {

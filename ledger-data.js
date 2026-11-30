@@ -3,11 +3,14 @@
 const ledgerData = (() => {
   const maxCents = 99_999_999_999;
   const categories = {
-    expense: ["吃喝", "购物", "日用", "出行", "娱乐", "其他"],
+    expense: ["餐饮", "水电", "日常"],
     income: ["生活费", "兼职", "其他"],
   };
   const legacy = {
-    expense: { 餐饮: "吃喝", 交通: "出行", 住房: "其他", 医疗: "其他", 学习: "其他" },
+    expense: {
+      吃喝: "餐饮", 购物: "日常", 日用: "日常", 出行: "日常", 娱乐: "日常", 其他: "日常",
+      交通: "日常", 住房: "日常", 医疗: "日常", 学习: "日常",
+    },
     income: { 工资: "其他", 奖金: "其他", 利息: "其他" },
   };
   const formatter = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", currencyDisplay: "narrowSymbol" });
@@ -113,7 +116,8 @@ const ledgerData = (() => {
     return bills.map(bill => {
       if (!record(bill) || !validId(bill.id) || used.has(bill.id) || typeof bill.name !== "string"
         || !bill.name.trim() || bill.name.length > 40 || !Number.isInteger(bill.day) || bill.day < 1 || bill.day > 31
-        || !validCents(bill.cents) || !categories.expense.includes(bill.category)) throw new Error("备份包含无效固定扣费。");
+        || !validCents(bill.cents) || typeof bill.category !== "string"
+        || !categories.expense.includes(categoryFor("expense", bill.category))) throw new Error("备份包含无效固定扣费。");
       const { id, name, day, cents, category } = bill;
       used.add(id);
       return { id, name, day, cents, category };
@@ -136,7 +140,10 @@ const ledgerData = (() => {
       || !nonnegative(data.added) || !record(data.lastCategory)) throw new Error("账本格式无效。");
     const lastCategory = {};
     for (const type of Object.keys(categories)) {
-      if (categories[type].includes(data.lastCategory[type])) lastCategory[type] = data.lastCategory[type];
+      const saved = data.lastCategory[type];
+      if (typeof saved !== "string") continue;
+      const category = categoryFor(type, saved);
+      if (categories[type].includes(category)) lastCategory[type] = category;
     }
     return { ...freshState(data.since, readEntries(data.entries)), budgets: readBudgets(data.budgets), bills: readBills(data.bills),
       lastCategory, lastBackup: data.lastBackup, added: data.added };

@@ -123,8 +123,15 @@ h3 { font-size: 1rem; }
   transition: bottom 650ms cubic-bezier(.16,.74,.3,1);
 }
 .budget[data-high="false"] .budget-pill { transform: translate(-50%, 89%); }
+.budget-pill:hover { border-color: #849c83; }
+.quick-expenses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 14px; }
+.quick-expenses button {
+  min-height: 44px; padding: 6px 8px; border: 1px solid #b7ccb1; border-radius: 14px;
+  background: #f3f8ec; color: var(--green); font-weight: 650;
+}
+.quick-expenses button:hover { background: #e2efdc; }
 .ledger {
-  margin-top: 16px;
+  margin-top: 12px;
   border: 1px solid #f8fbf3;
   border-radius: 24px;
   background: var(--paper);
@@ -224,6 +231,8 @@ dialog form > input + label, dialog form > select + label { margin-top: 10px; }
 .entry-body > label, .entry-date-row { margin-top: 7px; }
 .entry-footer { flex: none; padding: 8px 15px calc(9px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--paper); }
 .entry-buttons { display: grid; grid-template-columns: 4fr 6fr; gap: 7px; }
+.entry-sheet[data-mode="quick"] [data-full-entry] { display: none; }
+.entry-sheet[data-mode="quick"] .entry-buttons { grid-template-columns: 1fr; }
 .type-picker { border: 0; padding: 3px; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; border-radius: 11px; background: var(--soft); }
 .type-picker label { position: relative; display: grid; place-items: center; min-height: 42px; border-radius: 9px; cursor: pointer; }
 .type-picker label:has(:checked) { color: var(--green); background: #fff; }
