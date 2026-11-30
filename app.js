@@ -1,600 +1,704 @@
 "use strict";
 
-const $ = (id) => document.getElementById(id);
-const entriesKey = "riyong-ledger.entries.v1";
-const maxCents = 99_999_999_999;
-const groups = {
-  expense: ["餐饮", "交通", "购物", "住房", "日用", "娱乐", "医疗", "学习", "其他"],
-  income: ["工资", "奖金", "兼职", "利息", "其他"],
-};
-const currency = new Intl.NumberFormat("zh-CN", { style: "currency", currency: "CNY", currencyDisplay: "narrowSymbol" });
-const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
-
-function localDate(date = new Date()) {
-  const twoDigits = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${twoDigits(date.getMonth() + 1)}-${twoDigits(date.getDate())}`;
-}
-
-function recentDates() {
-  const now = new Date();
-  const today = localDate(now);
-  now.setDate(now.getDate() - 1);
-  return { today, yesterday: localDate(now) };
-}
-
-const currentMonth = () => localDate().slice(0, 7);
-const money = (cents) => currency.format(cents / 100);
-
-function monthName(value) {
-  const [year, monthNumber] = value.split("-");
-  return `${year}年${Number(monthNumber)}月`;
-}
-
-function periodName(value) {
-  const label = monthName(value);
-  return value.length === 10 ? `${label}${Number(value.slice(-2))}日` : label;
-}
-
-function make(tag, className, value) {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  if (value !== undefined) el.textContent = value;
-  return el;
-}
-
-function validMonth(value) {
-  return /^\d{4}-(0[1-9]|1[0-2])$/.test(value) && value >= "1900-01";
-}
-
-function validDate(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !validMonth(value.slice(0, 7))) return false;
-  const date = new Date(`${value}T00:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-function selectableMonth(value) {
-  return validMonth(value) && value <= currentMonth();
-}
-
-function selectableDay(value) {
-  return validDate(value) && value <= localDate();
-}
-
-function parseDate(value) {
-  return value.normalize("NFKC").trim().replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
-}
-
-function readEntries(items) {
-  if (!Array.isArray(items)) throw new Error("缺少流水列表。");
-  const unique = new Set();
-  return items.map((item) => {
-    if (!item || !["expense", "income"].includes(item.type) || !groups[item.type].includes(item.category) || !validDate(item.date)
-      || !Number.isSafeInteger(item.cents) || item.cents <= 0 || item.cents > maxCents
-      || typeof item.id !== "string" || !item.id || item.id.length > 100 || unique.has(item.id)
-      || typeof item.note !== "string" || item.note.length > 100) throw new Error("备份包含无效或重复的流水。");
-    const { id, type, cents, category, date, note } = item;
-    unique.add(id);
-    return { id, type, cents, category, date, note };
-  });
-}
-
-function loadEntries() {
-  const stored = localStorage.getItem(entriesKey);
-  return stored === null ? [] : readEntries(JSON.parse(stored));
-}
-
-let entries = [];
-let demo = false;
-let period = localDate();
-let calendarMonth = "";
-let filtersOpen = false;
+const $ = id => document.getElementById(id);
+const {
+  categories, localDate, currentMonth, utc, shiftDay, shiftMonth, weekStart, daysInMonth, validMonth, validDate,
+  money, id, categoryFor, billDate, actualExpense, totalExpense, amountCents, readEntries, readState,
+  freshState, backupData, budgetFor, backupDue, mergeBackup, csv,
+} = ledgerData;
+const legacyKey = "riyong-ledger.entries.v1";
+const storageKey = "riyong-ledger.state.v2";
+const started = Date.now();
+const dailyFormat = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+let state = freshState(started);
+let month = currentMonth();
+let range = { type: "today", date: localDate() };
+let calendarMonth = month;
+let view = "list";
 let editing = null;
+let billEditing = null;
+let entryCategory = "";
+let confirmation;
 let toastTimer;
 
-try {
-  entries = loadEntries();
-} catch {
-  $("storage-error").hidden = false;
+function make(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
 }
 
-function showToast(message) {
-  clearTimeout(toastTimer);
-  $("toast").textContent = message;
-  $("toast").hidden = false;
-  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3500);
+function button(text, onClick, className) {
+  const node = make("button", text, className);
+  node.type = "button";
+  node.addEventListener("click", onClick);
+  return node;
 }
 
-async function changeEntries(update) {
+const monthLabel = value => `${value.slice(0, 4)}年${Number(value.slice(-2))}月`;
+const dayLabel = value => `${Number(value.slice(5, 7))}月${Number(value.slice(-2))}日`;
+const entryType = () => $("entry-form").elements["entry-type"].value;
+const restoreMonth = value => validMonth(value) && value <= currentMonth();
+const samePayment = (entry, bill, occurrence) => entry.billId === bill.id && entry.billMonth === occurrence;
+
+function loadState() {
+  const current = localStorage.getItem(storageKey);
+  if (current !== null) return readState(JSON.parse(current));
+  const legacy = localStorage.getItem(legacyKey);
+  return freshState(started, legacy === null ? [] : readEntries(JSON.parse(legacy)));
+}
+
+async function updateState(update, clearLegacy = false) {
   const apply = () => {
-    const next = update(loadEntries());
-    localStorage.setItem(entriesKey, JSON.stringify(next));
-    entries = next;
+    const next = update(clearLegacy ? undefined : loadState());
+    if (!next) return;
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    state = next;
+    if (clearLegacy) localStorage.removeItem(legacyKey);
   };
-  if (navigator.locks) await navigator.locks.request(entriesKey, apply);
+  if (navigator.locks) await navigator.locks.request(legacyKey, apply);
   else apply();
 }
 
-window.addEventListener("storage", (event) => {
-  if (event.key !== entriesKey && event.key !== null) return;
+function toast(message) {
+  clearTimeout(toastTimer);
+  $("toast").textContent = message;
+  $("toast").hidden = false;
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 3200);
+}
+
+async function operate(control, operation, failure = toast) {
+  if (control.disabled) return;
+  control.disabled = true;
   try {
-    entries = loadEntries();
-    render();
-  } catch {
-    showToast("无法读取其他标签页的更新。");
+    await operation();
+  } catch (error) {
+    failure(error instanceof DOMException ? "无法访问本地存储，请检查浏览器设置或可用空间。" : error.message);
+  } finally {
+    control.disabled = false;
   }
-});
-
-function demoEntries() {
-  const samples = [
-    [2, "expense", "交通", 120, "公交卡充值"], [3, "expense", "住房", 2680, "房租"],
-    [5, "expense", "餐饮", 56, "周末早午餐"], [7, "expense", "日用", 88, "洗护用品"],
-    [8, "income", "工资", 12500, "月薪"], [10, "expense", "餐饮", 132, "聚餐"],
-    [12, "expense", "交通", 75, "打车"], [13, "expense", "购物", 268, "换季衣物"],
-    [16, "expense", "餐饮", 288, "买菜"], [19, "expense", "日用", 120, "杂货"],
-    [21, "expense", "购物", 169, "书柜配件"], [22, "expense", "餐饮", 48, "工作日晚饭"],
-    [25, "expense", "交通", 138, "高铁票"], [27, "income", "兼职", 300, "周末兼职"],
-    [28, "expense", "餐饮", 27, "工作日午饭"],
-  ];
-  return samples.map(([day, type, category, yuan, note], index) => ({
-    id: `demo-${index}`, date: `${currentMonth()}-${String(day).padStart(2, "0")}`,
-    type, category, cents: yuan * 100, note,
-  }));
 }
 
-function anchorDate() {
+function entriesInRange() {
+  if (range.type === "all") return state.entries;
+  if (range.type === "month") return state.entries.filter(entry => entry.date.startsWith(month));
+  if (range.type === "week") {
+    const start = weekStart(range.date);
+    const end = shiftDay(start, 6);
+    return state.entries.filter(entry => entry.date >= start && entry.date <= end);
+  }
+  return state.entries.filter(entry => entry.date === range.date);
+}
+
+function renderBudget() {
   const today = localDate();
-  if (!period || period === today.slice(0, 7)) return today;
-  return period.length === 7 ? `${period}-01` : period;
+  const budget = budgetFor(state, month, today);
+  const active = month === currentMonth();
+  $("month-title").textContent = monthLabel(month);
+  $("range-title").textContent = { today: "今天", week: "本周", month: "整月", all: "全部", day: dayLabel(range.date) }[range.type];
+  $("prev-month").disabled = month <= "1900-01";
+  $("next-month").disabled = active;
+  $("budget-label").textContent = budget.limit === undefined ? (active ? "本月结余" : "当月结余")
+    : budget.remaining < 0 ? (active ? "本月超支" : "当月超支") : active ? "本月还剩" : "当月还剩";
+  const amount = money(budget.limit && budget.remaining < 0 ? -budget.remaining : budget.remaining);
+  $("budget-value").textContent = amount;
+  $("budget").dataset.wide = String(amount.length > 12);
+  $("budget").dataset.tone = budget.tone;
+  $("budget").dataset.high = String(budget.ratio > .53);
+  $("budget").style.setProperty("--level", `${budget.tone === "over" ? 7 : budget.ratio * 100}%`);
+  $("budget-daily").textContent = budget.limit === undefined ? (active ? `未设预算 · 剩余 ${budget.days} 天` : "未设预算")
+    : active ? `日均可用 ¥${dailyFormat.format(budget.daily / 100)} · 剩余 ${budget.days} 天` : "本月周期已结束";
 }
 
-function shiftDay(value, step) {
-  const date = new Date(`${value}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + step);
-  return date.toISOString().slice(0, 10);
+function setRange(type, date = localDate()) {
+  range = { type, date };
+  month = date.slice(0, 7);
+  render();
 }
 
-function renderDateNavigator(relativeLabel, today) {
-  let label = "全部日期";
-  let detail = "";
-  if (period.length === 10) {
-    const [year, month, day] = period.split("-");
-    label = relativeLabel || `${Number(month)}月${Number(day)}日`;
-    detail = relativeLabel ? period.replaceAll("-", ".") : `${year}年`;
-  } else if (period) {
-    label = "整月";
-    detail = period.replace("-", ".");
-  }
-  $("current-date-label").textContent = label;
-  $("current-date-detail").textContent = detail;
-  $("current-date-detail").hidden = !detail;
-  const dateLabel = period ? periodName(period) : label;
-  $("current-date").setAttribute("aria-label", [relativeLabel, dateLabel, "选择日期"].filter(Boolean).join("，"));
-  const current = anchorDate();
-  $("previous-day").disabled = current === "1900-01-01";
-  $("next-day").disabled = current >= today;
+function moveMonth(step) {
+  const target = shiftMonth(month, step);
+  if (restoreMonth(target)) setRange("month", `${target}-01`);
 }
 
 function renderCalendar() {
-  const first = new Date(`${calendarMonth}-01T00:00:00Z`);
-  const last = new Date(first);
-  last.setUTCMonth(first.getUTCMonth() + 1, 0);
-  const offset = (first.getUTCDay() + 6) % 7;
+  const first = `${calendarMonth}-01`;
+  const today = localDate();
+  const offset = (utc(first).getUTCDay() + 6) % 7;
+  const end = calendarMonth === currentMonth() ? Number(today.slice(-2)) : daysInMonth(calendarMonth);
   const cells = Array.from({ length: offset }, () => make("span"));
-  const { today, yesterday } = recentDates();
-  const latestMonth = today.slice(0, 7);
-  const lastDay = calendarMonth === latestMonth ? Number(today.slice(-2)) : last.getUTCDate();
-  for (let day = 1; day <= lastDay; day += 1) {
-    const value = `${calendarMonth}-${String(day).padStart(2, "0")}`;
-    const button = make("button", "", day);
-    button.type = "button";
-    button.dataset.calendarDay = value;
-    button.setAttribute("aria-pressed", String(period === value));
-    const relative = value === today ? "，今天" : value === yesterday ? "，昨天" : "";
-    button.setAttribute("aria-label", `${periodName(value)}${relative}`);
-    if (value === today) button.setAttribute("aria-current", "date");
-    cells.push(button);
+  for (let day = 1; day <= end; day += 1) {
+    const date = `${calendarMonth}-${String(day).padStart(2, "0")}`;
+    const cell = button(day, () => {
+      setRange(date === localDate() ? "today" : "day", date);
+      $("calendar").close();
+    });
+    const active = (range.type === "today" || range.type === "day") && date === range.date;
+    cell.setAttribute("aria-pressed", String(active));
+    cell.setAttribute("aria-label", `${dayLabel(date)}${date === today ? "，今天" : ""}`);
+    if (date === today) cell.setAttribute("aria-current", "date");
+    cells.push(cell);
   }
-  const monthInput = $("calendar-month");
-  monthInput.max = latestMonth;
-  monthInput.value = calendarMonth;
-  $("calendar-previous-month").disabled = calendarMonth === "1900-01";
-  $("calendar-next-month").disabled = calendarMonth >= latestMonth;
   $("calendar-days").replaceChildren(...cells);
-}
-
-function changePeriod(value, direction) {
-  if (value === period) return;
-  period = value;
-  render();
-
-  const readout = $("date-readout");
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches || typeof readout.animate !== "function") return;
-  const motion = { duration: 230, easing: "cubic-bezier(.18,.8,.26,1)" };
-  const elements = [
-    [readout, { opacity: .45, transform: `translate(${direction * 7}px, ${direction ? 0 : 3}px) scale(.97)` }],
-    [$("balance"), { opacity: .72, transform: "translateY(3px)" }],
-    [$("transaction-list"), { opacity: .78, transform: "translateY(4px)" }],
-  ];
-  for (const [element, initial] of elements) {
-    element.getAnimations().forEach((animation) => animation.cancel());
-    element.animate([initial, { opacity: 1, transform: "none" }], motion);
+  $("cal-month").textContent = monthLabel(calendarMonth);
+  $("cal-prev").disabled = calendarMonth <= "1900-01";
+  $("cal-next").disabled = calendarMonth >= currentMonth();
+  for (const control of $("calendar").querySelectorAll("[data-range]")) {
+    control.setAttribute("aria-pressed", String(control.dataset.range === range.type
+      && (range.type !== "month" || calendarMonth === month)));
   }
 }
 
-function moveDay(step) {
-  const date = shiftDay(anchorDate(), step);
-  if (selectableDay(date)) changePeriod(date, step);
-}
-
-function setCalendarMonth(month) {
-  if (selectableMonth(month)) calendarMonth = month;
+function moveCalendar(step) {
+  const target = shiftMonth(calendarMonth, step);
+  if (!restoreMonth(target)) return;
+  calendarMonth = target;
   renderCalendar();
 }
 
-function moveCalendarMonth(step) {
-  const date = new Date(`${calendarMonth}-01T00:00:00Z`);
-  date.setUTCMonth(date.getUTCMonth() + step);
-  setCalendarMonth(date.toISOString().slice(0, 7));
-}
-
-function selectCalendarPeriod(value) {
-  if (value && !(value.length === 7 ? selectableMonth(value) : selectableDay(value))) return;
-  const direction = value.length === 10 && period.length === 10 ? Math.sign(value.localeCompare(period)) : 0;
-  $("date-dialog").close();
-  changePeriod(value, direction);
-}
-
-function showEmpty(container, message) {
-  container.replaceChildren(make("p", "empty", message));
-}
-
-function trendBins(expenses, selectedPeriod) {
-  if (selectedPeriod.length === 10) {
-    return [["合计", expenses.reduce((sum, item) => sum + item.cents, 0)]];
-  }
-  if (!selectedPeriod) {
-    const totals = new Map();
-    for (const item of expenses) {
-      const period = item.date.slice(0, 7);
-      totals.set(period, (totals.get(period) ?? 0) + item.cents);
-    }
-    return [...totals].sort(([a], [b]) => a.localeCompare(b)).slice(-5)
-      .map(([period, total]) => [monthName(period), total]);
-  }
-  const values = [0, 0, 0, 0, 0];
-  for (const item of expenses) values[Math.min(4, Math.floor((Number(item.date.slice(-2)) - 1) / 6))] += item.cents;
-  const [year, monthNumber] = selectedPeriod.split("-").map(Number);
-  const lastDay = new Date(year, monthNumber, 0).getDate();
-  return values.map((value, index) => [`${index * 6 + 1}–${index === 4 ? lastDay : (index + 1) * 6}日`, value]);
-}
-
-function renderTrend(expenses) {
-  const container = $("trend-chart");
-  const title = { 0: "近期月度支出", 7: "月内支出趋势", 10: "当日支出" };
-  $("trend-title").textContent = title[period.length];
-  if (!expenses.length) return showEmpty(container, "暂无支出");
-  const bins = trendBins(expenses, period);
-  const max = Math.max(...bins.map(([, value]) => value));
-  const bars = make("div", "bars");
-  bars.style.setProperty("--bar-count", bins.length);
-  bins.forEach(([label, value]) => {
-    const group = make("div", value === max ? "bar-group peak" : "bar-group");
-    const track = make("div", "bar-track");
-    const fill = make("div", "bar-fill");
-    fill.style.height = `${value ? Math.max(2, value / max * 100) : 0}%`;
-    track.setAttribute("aria-hidden", "true");
-    track.append(fill);
-    group.append(make("span", "bar-value", `¥${number.format(value / 100)}`), track, make("span", "bar-label", label));
-    bars.append(group);
-  });
-  container.replaceChildren(bars);
-}
-
-function renderCategories(expenses, total) {
-  const container = $("categories");
-  if (!total) return showEmpty(container, "记下支出后，这里会显示分类占比。");
-  const totals = new Map();
-  for (const item of expenses) totals.set(item.category, (totals.get(item.category) ?? 0) + item.cents);
-  const rows = [...totals].sort((a, b) => b[1] - a[1]).map(([category, cents]) => {
-    const row = make("div");
-    const meta = make("div", "category-meta");
-    const percentage = cents / total * 100;
-    meta.append(make("span", "", category), make("strong", "", money(cents)), make("span", "", `${Math.round(percentage)}%`));
-    const track = make("div", "category-track");
-    const fill = make("div", "category-fill");
-    fill.style.setProperty("--portion", `${percentage}%`);
-    track.append(fill);
-    row.append(meta, track);
-    return row;
-  });
-  container.replaceChildren(...rows);
-}
-
-function transactionRow(item) {
-  const row = make(demo ? "div" : "button", "transaction");
-  const name = make("span", "entry-name");
-  const sign = item.type === "income" ? "+" : "−";
-  name.append(make("strong", "entry-title", item.category));
-  if (item.note) name.append(make("span", "entry-meta", item.note));
-  row.append(name, make("strong", `entry-amount ${item.type}`, `${sign}${money(item.cents)}`));
-  if (!demo) {
-    row.type = "button";
-    row.setAttribute("aria-haspopup", "dialog");
-    row.addEventListener("click", () => openEntry(item));
-  }
+const icons = { 吃喝: "餐", 购物: "购", 日用: "用", 出行: "行", 娱乐: "乐", 生活费: "生", 兼职: "工", 其他: "·" };
+function transactionRow(entry) {
+  const category = categoryFor(entry.type, entry.category);
+  const row = button(undefined, () => openEntry(entry), "transaction");
+  const icon = make("span", icons[category], "category-icon");
+  icon.setAttribute("aria-hidden", "true");
+  const title = make("span", undefined, "row-title");
+  title.append(make("strong", category));
+  const meta = [entry.note, entry.aaCents ? `AA ${entry.aaRecovered ? "已收回" : "待收回"} ${money(entry.aaCents)}` : ""].filter(Boolean).join(" · ");
+  if (meta) title.append(make("small", meta));
+  const amount = entry.type === "income" ? entry.cents : actualExpense(entry);
+  row.append(icon, title, make("span", `${entry.type === "income" ? "+" : "−"}${money(amount)}`, `row-amount ${entry.type}`));
   return row;
 }
 
-function renderTransactions(items) {
-  const container = $("transaction-list");
-  const filter = $("type-filter").value;
-  const query = $("search").value.trim().toLowerCase();
-  const visible = items.filter((item) =>
-    (filter === "all" || filter === item.type) && `${item.category} ${item.note}`.toLowerCase().includes(query));
-  if (!visible.length) return showEmpty(container, items.length ? "没有符合条件的流水" : "暂无流水");
-  if (period.length === 10) {
-    container.replaceChildren(...visible.map(transactionRow));
+function renderList(items) {
+  const filter = $("category-filter").value;
+  const sort = $("amount-sort").value;
+  const groups = new Map();
+  for (const entry of [...items].reverse().sort((a, b) => b.date.localeCompare(a.date))) {
+    if (filter && filter !== `${entry.type}:${categoryFor(entry.type, entry.category)}`) continue;
+    if (!groups.has(entry.date)) groups.set(entry.date, []);
+    groups.get(entry.date).push(entry);
+  }
+  const container = $("transactions");
+  if (!groups.size) {
+    container.replaceChildren(make("p", filter ? "此分类暂无流水" : "这段时间还没有流水", "empty"));
     return;
   }
+  container.replaceChildren(...Array.from(groups, ([date, entries]) => {
+    const day = make("section", undefined, "transaction-day");
+    const header = make("header", undefined, "day-head");
+    const label = make("time", date.replaceAll("-", "."));
+    label.dateTime = date;
+    header.append(label, make("span", `支出 ${money(totalExpense(entries))}`));
+    if (sort !== "recent") entries.sort((a, b) => {
+      const left = a.type === "income" ? a.cents : actualExpense(a);
+      const right = b.type === "income" ? b.cents : actualExpense(b);
+      return sort === "high" ? right - left : left - right;
+    });
+    day.append(header, ...entries.map(transactionRow));
+    return day;
+  }));
+}
 
-  const days = new Map();
-  for (const item of visible) {
-    if (!days.has(item.date)) {
-      const group = make("section", "transaction-day");
-      const heading = make("h3", "transaction-date");
-      const date = make("time", "", item.date.replaceAll("-", "."));
-      date.dateTime = item.date;
-      heading.append(date);
-      group.append(heading);
-      days.set(item.date, group);
-    }
-    days.get(item.date).append(transactionRow(item));
+function renderTasks() {
+  const tasks = [];
+  const aa = state.entries.filter(entry => entry.aaCents && !entry.aaRecovered);
+  const occurrence = currentMonth();
+  const bills = state.bills.filter(bill => !state.entries.some(entry => samePayment(entry, bill, occurrence)))
+    .sort((a, b) => a.day - b.day);
+  if (aa.length) {
+    const [entry] = aa;
+    tasks.push(taskRow(`AA ${entry.note || categoryFor(entry.type, entry.category)} ${money(entry.aaCents)}`, aa.length,
+      "已收回", ({ currentTarget }) => operate(currentTarget, async () => {
+        await updateState(previous => {
+          const current = previous.entries.find(item => item.id === entry.id);
+          if (!current || current.aaCents !== entry.aaCents) throw new Error("这笔 AA 已更新，请重新查看。");
+          return { ...previous, entries: previous.entries.map(item => item.id === current.id ? { ...item, aaRecovered: true } : item) };
+        });
+        render();
+        toast("已冲减实际支出");
+      })));
   }
-  container.replaceChildren(...days.values());
+  if (bills.length) {
+    const [bill] = bills;
+    tasks.push(taskRow(`${dayLabel(billDate(bill, occurrence))} · ${bill.name} ${money(bill.cents)}`, bills.length,
+      "一键入账", ({ currentTarget }) => operate(currentTarget, async () => {
+        let added = false;
+        await updateState(previous => {
+          const rule = previous.bills.find(item => item.id === bill.id);
+          if (!rule || previous.entries.some(entry => samePayment(entry, rule, occurrence))) return;
+          const due = billDate(rule, occurrence);
+          const today = localDate();
+          const entry = { id: id(), type: "expense", category: rule.category, date: due > today ? today : due,
+            cents: rule.cents, note: rule.name, billId: rule.id, billMonth: occurrence };
+          added = true;
+          return { ...previous, entries: [...previous.entries, entry], added: previous.added + 1 };
+        });
+        render();
+        toast(added ? "固定扣费已入账" : "扣费状态已更新");
+      })));
+  }
+  $("tasks").replaceChildren(...tasks);
+  $("tasks").hidden = !tasks.length;
+}
+
+function taskRow(text, count, action, handler) {
+  const row = make("div", undefined, "task-row");
+  const label = make("span", count > 1 ? `${text} · 共 ${count} 笔` : text);
+  label.title = label.textContent;
+  row.append(label, button(action, handler, "quiet"));
+  return row;
+}
+
+function renderStats(items) {
+  const expenses = items.filter(entry => actualExpense(entry) > 0);
+  const total = totalExpense(expenses);
+  if (!total) {
+    $("trend").replaceChildren(make("p", "这段时间暂无支出", "empty"));
+    $("breakdown").replaceChildren(make("p", "暂无分类数据", "empty"));
+    return;
+  }
+  const bins = new Map();
+  const perCategory = new Map();
+  for (const entry of expenses) {
+    const when = range.type === "all" ? entry.date.slice(0, 7) : entry.date;
+    const category = categoryFor(entry.type, entry.category);
+    const value = actualExpense(entry);
+    bins.set(when, (bins.get(when) || 0) + value);
+    perCategory.set(category, (perCategory.get(category) || 0) + value);
+  }
+  const trend = Array.from(bins).sort(([left], [right]) => left.localeCompare(right));
+  const actualBins = range.type === "month" ? groupTrendByWeek(trend) : trend.slice(-8);
+  const maximum = Math.max(...actualBins.map(([, value]) => value));
+  $("trend").replaceChildren(...actualBins.map(([date, value]) => metricRow(
+    date.length === 10 ? dayLabel(date) : date, money(value), value / maximum)));
+  const categories = Array.from(perCategory).sort(([, a], [, b]) => b - a);
+  $("breakdown").replaceChildren(...categories.map(([category, value]) => metricRow(
+    category, `${money(value)} · ${(value / total * 100).toFixed(1)}%`, value / total, () => {
+      $("category-filter").value = `expense:${category}`;
+      $("filters").hidden = false;
+      setView("list");
+    })));
+}
+
+function groupTrendByWeek(trend) {
+  const grouped = new Map();
+  for (const [date, value] of trend) {
+    const day = Number(date.slice(-2));
+    const start = Math.floor((day - 1) / 7) * 7 + 1;
+    const label = `${start}–${Math.min(start + 6, daysInMonth(month))}日`;
+    grouped.set(label, (grouped.get(label) || 0) + value);
+  }
+  return [...grouped];
+}
+
+function metricRow(label, detail, portion, onClick) {
+  const row = onClick ? button(undefined, onClick, "metric") : make("div", undefined, "metric");
+  const text = make("span", undefined, "metric-label");
+  text.append(make("span", label), make("strong", detail));
+  const track = make("span", undefined, "metric-track");
+  const fill = make("span");
+  fill.style.width = `${portion * 100}%`;
+  track.append(fill);
+  row.append(text, track);
+  return row;
 }
 
 function render() {
-  const records = demo ? demoEntries() : entries;
-  const items = records.filter((entry) => entry.date.startsWith(period)).reverse()
-    .sort((a, b) => b.date.localeCompare(a.date));
-  const dates = recentDates();
-  const relativeLabel = period === dates.today ? "今天" : period === dates.yesterday ? "昨天" : "";
-  renderDateNavigator(relativeLabel, dates.today);
-  const scopeLabel = period ? relativeLabel || periodName(period) : "";
-  const filterActive = $("type-filter").value !== "all" || $("search").value.trim();
-  $("demo-banner").hidden = !demo;
-  $("show-demo").hidden = demo;
-  $("filter-button").textContent = filtersOpen ? "收起筛选" : filterActive ? "筛选中" : "筛选";
-  $("filter-button").setAttribute("aria-expanded", String(filtersOpen));
-  $("filters").hidden = !filtersOpen;
-  const expenses = items.filter((item) => item.type === "expense");
-  const inTotal = items.reduce((sum, item) => sum + (item.type === "income" ? item.cents : 0), 0);
-  const outTotal = expenses.reduce((sum, item) => sum + item.cents, 0);
-  $("income").textContent = money(inTotal);
-  $("expense").textContent = money(outTotal);
-  $("balance-label").textContent = scopeLabel ? `${scopeLabel}结余` : "累计结余";
-  $("balance").textContent = money(inTotal - outTotal);
-  if ($("stats-dialog").open) {
-    $("stats-title").textContent = `${scopeLabel}支出分析`;
-    renderTrend(expenses);
-    renderCategories(expenses, outTotal);
-  }
-  renderTransactions(items);
+  renderBudget();
+  const reminder = backupDue(state);
+  $("backup-dot").hidden = !reminder;
+  $("tools-open").setAttribute("aria-label", reminder ? "账本工具，建议备份" : "账本工具");
+  $("backup-status").textContent = reminder ? "建议备份" : "";
+  const items = entriesInRange();
+  $("list-panel").hidden = view !== "list";
+  $("stats-panel").hidden = view !== "stats";
+  $("view-list").setAttribute("aria-pressed", String(view === "list"));
+  $("view-stats").setAttribute("aria-pressed", String(view === "stats"));
+  $("filter-open").hidden = view === "stats";
+  $("filter-open").setAttribute("aria-expanded", String(!$("filters").hidden));
+  $("filter-open").textContent = !$("filters").hidden || $("category-filter").value || $("amount-sort").value !== "recent" ? "筛选中" : "筛选";
+  if (view === "list") {
+    renderTasks();
+    renderList(items);
+  } else renderStats(items);
 }
 
-function resetFilters() {
-  filtersOpen = false;
-  period = "";
-  $("type-filter").value = "all";
-  $("search").value = "";
+function setView(next) {
+  view = next;
+  if (view === "stats") $("filters").hidden = true;
+  render();
 }
 
-function enterPersonal() {
-  demo = false;
-  resetFilters();
+function renderCategories(preferred) {
+  const type = entryType();
+  entryCategory = preferred || state.lastCategory[type] || categories[type][0];
+  $("entry-categories").replaceChildren(...categories[type].map(category => {
+    const item = button(category, () => {
+      entryCategory = category;
+      for (const chip of $("entry-categories").children) chip.setAttribute("aria-pressed", String(chip === item));
+    });
+    item.setAttribute("aria-pressed", String(category === entryCategory));
+    return item;
+  }));
+  $("aa-wrap").hidden = type !== "expense";
 }
 
-function selectCategories(type, selected) {
-  const select = $("entry-category");
-  select.replaceChildren(new Option("请选择分类", "", true, true), ...groups[type].map((label) => new Option(label, label)));
-  if (selected) select.value = selected;
+function renderAA() {
+  $("aa-fields").hidden = !$("aa-on").checked;
+  const entry = state.entries.find(item => item.id === editing);
+  $("aa-status").textContent = entry?.aaRecovered ? "这笔 AA 已收回。" : "";
 }
 
-function wireCalendar(fieldId) {
-  const field = $(fieldId);
-  const calendar = $(`${fieldId}-calendar`);
-  const button = $(`${fieldId}-pick`);
-  if (typeof calendar.showPicker !== "function") return;
-  button.hidden = false;
-  button.addEventListener("click", () => {
-    const date = parseDate(field.value);
-    calendar.value = validDate(date) ? date : "";
-    try { calendar.showPicker(); } catch { field.focus(); }
-  });
-  calendar.addEventListener("change", () => {
-    field.value = calendar.value;
-    field.dispatchEvent(new Event("change"));
-  });
+function previewAmount() {
+  const amount = amountCents($("entry-amount").value, true);
+  $("amount-result").textContent = amount === null ? "" : `= ${money(amount)}`;
 }
 
-function openEntry(item) {
-  editing = item?.id ?? null;
+function fillEntry(entry, keepType = false) {
+  const type = entry?.type || (keepType ? entryType() : "expense");
+  editing = entry?.id || null;
   $("entry-form").reset();
-  $("entry-title").textContent = item ? "编辑流水" : "记一笔";
-  $("delete-entry").hidden = !item;
+  $("entry-form").elements["entry-type"].value = type;
+  $("entry-title").textContent = entry ? "编辑流水" : "记一笔";
+  $("delete-entry").hidden = !entry;
+  $("entry-amount").value = entry ? (entry.cents / 100).toFixed(2) : "";
+  $("entry-date").value = entry?.date || localDate();
+  $("entry-note").value = entry?.note || "";
   $("entry-error").textContent = "";
-  const type = item?.type ?? "expense";
-  document.querySelector(`input[name="entry-type"][value="${type}"]`).checked = true;
-  selectCategories(type, item?.category);
-  $("entry-amount").value = item ? (item.cents / 100).toFixed(2) : "";
-  let defaultDate = localDate();
-  if (!demo && period.length === 10) defaultDate = period;
-  else if (!demo && period && period !== currentMonth()) defaultDate = `${period}-01`;
-  $("entry-date").value = item?.date ?? defaultDate;
-  $("entry-note").value = item?.note ?? "";
-  $("entry-dialog").showModal();
+  $("aa-on").checked = Boolean(entry?.aaCents);
+  $("aa-amount").value = entry?.aaCents ? (entry.aaCents / 100).toFixed(2) : "";
+  renderCategories(entry ? categoryFor(type, entry.category) : undefined);
+  renderAA();
+  previewAmount();
+  const notes = [...new Set([...state.entries].reverse().map(item => item.note.trim()).filter(Boolean))].slice(0, 6);
+  $("recent-notes").hidden = !notes.length;
+  $("recent-notes").replaceChildren(...notes.map(note => button(note, () => { $("entry-note").value = note; })));
+}
+
+function openEntry(entry) {
+  fillEntry(entry);
+  $("entry").showModal();
   $("entry-amount").focus();
 }
 
-function parseCents(value) {
-  const normalized = value.normalize("NFKC").trim();
-  if (!/^\d{1,9}(\.\d{1,2})?$/.test(normalized)) return 0;
-  const [whole, fraction = ""] = normalized.split(".");
-  return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+async function saveEntry(event) {
+  event.preventDefault();
+  const control = event.submitter || $("save-entry");
+  if ($("save-entry").disabled || $("save-another").disabled) return;
+  const another = control === $("save-another");
+  const otherButton = another ? $("save-entry") : $("save-another");
+  otherButton.disabled = true;
+  try {
+    await operate(control, async () => {
+      const type = entryType();
+      const cents = amountCents($("entry-amount").value, true);
+      const date = $("entry-date").value;
+      const aa = type === "expense" && $("aa-on").checked;
+      const aaCents = aa ? amountCents($("aa-amount").value) : null;
+      if (cents === null) throw new Error("请输入有效金额或算式，例如 15+8。");
+      if (!validDate(date)) throw new Error("请选择有效日期。");
+      if (aa && (aaCents === null || aaCents > cents)) throw new Error("待收回金额须大于 0，且不能超过支出。");
+      const editingId = editing;
+      const selected = entryCategory;
+      const note = $("entry-note").value.trim();
+      await updateState(previous => {
+        const existing = previous.entries.find(entry => entry.id === editingId);
+        if (editingId && !existing) throw new Error("这笔流水已被删除。");
+        const category = existing?.type === type && categoryFor(type, existing.category) === selected ? existing.category : selected;
+        const item = { id: editingId || id(), type, category, cents, date, note };
+        if (aa) Object.assign(item, { aaCents, aaRecovered: Boolean(existing?.aaRecovered && existing.aaCents === aaCents) });
+        if (existing?.billId) Object.assign(item, { billId: existing.billId, billMonth: existing.billMonth });
+        const entries = editingId ? previous.entries.map(entry => entry.id === editingId ? item : entry) : [...previous.entries, item];
+        return { ...previous, entries, added: previous.added + (editingId ? 0 : 1), lastCategory: { ...previous.lastCategory, [type]: selected } };
+      });
+      if (date <= localDate() && !entriesInRange().some(entry => entry.date === date)) setRange(date === localDate() ? "today" : "day", date);
+      else render();
+      if (another) {
+        fillEntry(undefined, true);
+        $("entry").querySelector(".entry-body").scrollTop = 0;
+        $("entry-amount").focus();
+      } else $("entry").close();
+      toast("流水已保存");
+    }, message => { $("entry-error").textContent = message; });
+  } finally {
+    otherButton.disabled = false;
+  }
 }
 
-$("entry-form").addEventListener("submit", async (event) => {
+function resetBillForm(bill) {
+  billEditing = bill?.id || null;
+  $("bill-form").reset();
+  $("bill-form-title").textContent = bill ? "编辑扣费" : "新增扣费";
+  $("bill-name").value = bill?.name || "";
+  $("bill-day").value = bill?.day || "";
+  $("bill-amount").value = bill ? (bill.cents / 100).toFixed(2) : "";
+  $("bill-category").value = bill?.category || "其他";
+  $("bill-cancel").hidden = !bill;
+  $("bill-error").textContent = "";
+}
+
+function renderBills() {
+  $("bill-list").replaceChildren(...state.bills.map(bill => {
+    const row = make("div", undefined, "bill-row");
+    const label = make("div");
+    label.append(make("strong", bill.name), make("small", `每月 ${bill.day} 日 · ${money(bill.cents)}`));
+    row.append(label, button("编辑", () => { resetBillForm(bill); $("bill-name").focus(); }, "quiet"),
+      button("移除", () => askConfirm({
+        title: "移除固定扣费？", detail: `移除 ${bill.name} 的每月提醒。已入账流水可在流水里查看。`,
+        label: "移除", back: "bills", action: async () => {
+          await updateState(previous => ({ ...previous, bills: previous.bills.filter(item => item.id !== bill.id) }));
+          resetBillForm();
+          renderBills();
+          render();
+        },
+      }), "danger-link"));
+    return row;
+  }));
+  if (!state.bills.length) $("bill-list").append(make("p", "还没有固定扣费", "hint"));
+}
+
+function openTool(tool) {
+  $("tools").close();
+  if (tool === "budget-dialog") {
+    $("budget-month").value = month;
+    showBudgetAmount();
+  } else if (tool === "bills") {
+    resetBillForm();
+    renderBills();
+  } else $("backup-error").textContent = "";
+  $(tool).showModal();
+}
+
+function showBudgetAmount() {
+  const cents = state.budgets[$("budget-month").value];
+  $("budget-amount").value = cents ? (cents / 100).toFixed(2) : "";
+  $("budget-error").textContent = "";
+}
+
+function download(text, name, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const link = make("a");
+  link.download = name;
+  link.href = url;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function downloadBackup() {
+  await updateState(previous => {
+    const { entries, budgets, bills } = previous;
+    download(JSON.stringify({ format: "riyong-ledger", version: 2, entries, budgets, bills }, null, 2),
+      `账本备份-${localDate()}.json`, "application/json");
+    return { ...previous, lastBackup: Date.now(), added: 0 };
+  });
+  render();
+  toast("已开始下载 JSON 备份");
+}
+
+function askConfirm(options) {
+  if ($(options.back).open) $(options.back).close();
+  confirmation = { ...options, step: 1 };
+  $("confirm-title").textContent = options.title;
+  $("confirm-text").textContent = options.detail;
+  $("confirm-action").textContent = options.label;
+  $("confirm-error").textContent = "";
+  $("confirm-backup").hidden = !options.double;
+  $("confirm").showModal();
+}
+
+function setupFilters() {
+  $("category-filter").add(new Option("全部分类", ""));
+  for (const [type, names] of Object.entries(categories)) {
+    const group = make("optgroup");
+    group.label = type === "expense" ? "支出" : "收入";
+    for (const name of names) group.append(new Option(name, `${type}:${name}`));
+    $("category-filter").append(group);
+  }
+  for (const name of categories.expense) $("bill-category").add(new Option(name, name));
+}
+
+setupFilters();
+try {
+  state = loadState();
+} catch {
+  $("storage-error").hidden = false;
+}
+render();
+if ($("storage-error").hidden) {
+  updateState(previous => localStorage.getItem(storageKey) === null ? previous : undefined)
+    .catch(() => { $("storage-error").hidden = false; });
+}
+
+$("prev-month").addEventListener("click", () => moveMonth(-1));
+$("next-month").addEventListener("click", () => moveMonth(1));
+$("calendar-open").addEventListener("click", () => {
+  calendarMonth = month;
+  renderCalendar();
+  $("calendar").showModal();
+});
+$("cal-prev").addEventListener("click", () => moveCalendar(-1));
+$("cal-next").addEventListener("click", () => moveCalendar(1));
+for (const control of $("calendar").querySelectorAll("[data-range]")) control.addEventListener("click", () => {
+  const type = control.dataset.range;
+  setRange(type, type === "month" ? `${calendarMonth}-01` : localDate());
+  $("calendar").close();
+});
+$("view-list").addEventListener("click", () => setView("list"));
+$("view-stats").addEventListener("click", () => setView("stats"));
+$("filter-open").addEventListener("click", () => { $("filters").hidden = !$("filters").hidden; render(); });
+$("category-filter").addEventListener("change", render);
+$("amount-sort").addEventListener("change", render);
+$("add-entry").addEventListener("click", () => openEntry());
+$("entry-amount").addEventListener("input", previewAmount);
+$("entry-form").addEventListener("submit", saveEntry);
+$("aa-on").addEventListener("change", renderAA);
+for (const radio of $("entry-form").querySelectorAll('input[name="entry-type"]')) radio.addEventListener("change", () => renderCategories());
+for (const control of $("entry").querySelectorAll("[data-day]")) control.addEventListener("click", () => {
+  $("entry-date").value = shiftDay(localDate(), Number(control.dataset.day));
+});
+for (const control of $("entry").querySelectorAll("[data-operator]")) control.addEventListener("click", () => {
+  const input = $("entry-amount");
+  input.setRangeText(control.dataset.operator, input.selectionStart, input.selectionEnd, "end");
+  input.focus();
+  previewAmount();
+});
+for (const control of document.querySelectorAll("[data-close]")) control.addEventListener("click", () => $(control.dataset.close).close());
+$("tools-open").addEventListener("click", () => $("tools").showModal());
+for (const control of $("tools").querySelectorAll("[data-tool]")) control.addEventListener("click", () => openTool(control.dataset.tool));
+$("budget-month").addEventListener("change", showBudgetAmount);
+$("budget-form").addEventListener("submit", event => {
   event.preventDefault();
-  const submit = event.submitter ?? $("entry-form").querySelector("[type=submit]");
-  if (submit.disabled) return;
-  const cents = parseCents($("entry-amount").value);
-  const date = parseDate($("entry-date").value);
-  if (!cents || !validDate(date)) {
-    $("entry-error").textContent = !cents ? "请输入大于 0 的金额，最多两位小数。" : "请输入有效的记账日期，例如 20261119。";
-    (!cents ? $("entry-amount") : $("entry-date")).focus();
+  operate(event.submitter || $("budget-form").querySelector('[type="submit"]'), async () => {
+    const selected = $("budget-month").value;
+    const entered = $("budget-amount").value.trim();
+    const amount = entered ? amountCents(entered) : null;
+    if (!validMonth(selected) || (entered && amount === null)) throw new Error("请选择有效月份，并输入大于 0 的预算金额。");
+    await updateState(previous => {
+      const budgets = { ...previous.budgets };
+      if (amount === null) delete budgets[selected];
+      else budgets[selected] = amount;
+      return { ...previous, budgets };
+    });
+    if (restoreMonth(selected) && selected !== month) setRange("month", `${selected}-01`);
+    else render();
+    $("budget-dialog").close();
+    toast("月预算已保存");
+  }, message => { $("budget-error").textContent = message; });
+});
+$("bill-cancel").addEventListener("click", () => resetBillForm());
+$("bill-form").addEventListener("submit", event => {
+  event.preventDefault();
+  operate(event.submitter || $("bill-form").querySelector('[type="submit"]'), async () => {
+    const name = $("bill-name").value.trim();
+    const day = Number($("bill-day").value);
+    const cents = amountCents($("bill-amount").value);
+    if (!name || !Number.isInteger(day) || day < 1 || day > 31 || cents === null) throw new Error("请输入名称、有效扣费日和金额。");
+    const bill = { id: billEditing || id(), name, day, cents, category: $("bill-category").value };
+    await updateState(previous => {
+      if (billEditing && !previous.bills.some(item => item.id === billEditing)) throw new Error("这项扣费已被移除。");
+      return { ...previous, bills: billEditing ? previous.bills.map(item => item.id === bill.id ? bill : item) : [...previous.bills, bill] };
+    });
+    resetBillForm();
+    renderBills();
+    render();
+    toast("固定扣费已保存");
+  }, message => { $("bill-error").textContent = message; });
+});
+$("export-json").addEventListener("click", ({ currentTarget }) => operate(currentTarget, downloadBackup, message => { $("backup-error").textContent = message; }));
+$("export-csv").addEventListener("click", ({ currentTarget }) => operate(currentTarget, () => {
+  download(csv(loadState().entries), `账本-${localDate()}.csv`, "text/csv;charset=utf-8");
+}, message => { $("backup-error").textContent = message; }));
+$("import-json").addEventListener("click", () => $("backup-file").click());
+$("backup-file").addEventListener("change", async ({ target }) => {
+  const file = target.files[0];
+  target.value = "";
+  if (!file) return;
+  await operate($("import-json"), async () => {
+    let backup;
+    try { backup = backupData(JSON.parse(await file.text())); }
+    catch { throw new Error("无法识别这份备份，请选择账本导出的 JSON 文件。"); }
+    let added = 0;
+    await updateState(previous => {
+      const next = mergeBackup(previous, backup);
+      added = next.entries.length - previous.entries.length;
+      return { ...previous, ...next };
+    });
+    $("backup-error").textContent = "";
+    render();
+    toast(`已增量导入 ${added} 笔流水`);
+  }, message => { $("backup-error").textContent = message; });
+});
+$("delete-entry").addEventListener("click", () => {
+  const editingId = editing;
+  askConfirm({ title: "删除这笔流水？", detail: "删除后，预算和统计会重新计算。", label: "删除", back: "entry",
+    action: async () => {
+      await updateState(previous => ({ ...previous, entries: previous.entries.filter(entry => entry.id !== editingId) }));
+      render();
+      toast("流水已删除");
+    } });
+});
+$("clear-open").addEventListener("click", () => askConfirm({
+  title: "清空本地数据？", detail: "流水、预算和固定扣费都会被删除。请先下载 JSON 备份，以便恢复。",
+  label: "继续清空", back: "backup", double: true,
+  action: async () => {
+    await updateState(() => freshState(), true);
+    $("storage-error").hidden = true;
+    $("category-filter").value = "";
+    $("amount-sort").value = "recent";
+    setRange("today");
+    toast("本地数据已清空");
+  },
+}));
+$("confirm-backup").addEventListener("click", ({ currentTarget }) => operate(currentTarget, downloadBackup,
+  message => { $("confirm-error").textContent = message; }));
+$("confirm-action").addEventListener("click", ({ currentTarget }) => {
+  if (confirmation.double && confirmation.step === 1) {
+    confirmation.step = 2;
+    $("confirm-title").textContent = "再次确认清空";
+    $("confirm-text").textContent = "请确认已备份所需数据。点击「确认清空」将删除当前浏览器中的整个账本。";
+    currentTarget.textContent = "确认清空";
     return;
   }
-  const editedId = editing;
-  const id = editedId ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) => value.toString(16).padStart(2, "0")).join("");
-  const item = { id, cents, date, type: new FormData(event.currentTarget).get("entry-type"), category: $("entry-category").value, note: $("entry-note").value.trim() };
-  submit.disabled = true;
+  operate(currentTarget, async () => {
+    await confirmation.action();
+    $("confirm").close();
+  }, message => { $("confirm-error").textContent = message; });
+});
+
+window.addEventListener("storage", event => {
+  if (![null, legacyKey, storageKey].includes(event.key)) return;
   try {
-    await changeEntries((previous) => {
-      if (!editedId) return [...previous, item];
-      if (!previous.some((entry) => entry.id === editedId)) throw new Error("这笔流水已被删除。");
-      return previous.map((entry) => entry.id === editedId ? item : entry);
-    });
-    if (demo) enterPersonal();
-    else if (period && date <= localDate()) period = date.slice(0, period.length);
-    $("entry-dialog").close();
+    state = loadState();
+    $("storage-error").hidden = true;
     render();
-    showToast(editedId ? "流水已更新" : "流水已保存");
-  } catch (error) {
-    $("entry-error").textContent = error.message === "这笔流水已被删除。" ? error.message : "无法保存流水，请检查浏览器存储或可用空间。";
-  } finally {
-    submit.disabled = false;
-  }
-});
-
-$("confirm-delete").addEventListener("click", async ({ currentTarget: button }) => {
-  const id = editing;
-  if (!id || button.disabled) return;
-  button.disabled = true;
-  try {
-    await changeEntries((previous) => previous.filter((entry) => entry.id !== id));
-    $("delete-dialog").close();
-    $("entry-dialog").close();
-    render();
-    showToast("流水已删除");
+    if ($("bills").open) renderBills();
   } catch {
-    $("delete-dialog").close();
-    $("entry-error").textContent = "删除失败，请检查浏览器存储。";
-  } finally {
-    button.disabled = false;
+    $("storage-error").hidden = false;
   }
 });
-
-$("export-backup").addEventListener("click", () => {
-  $("backup-error").textContent = "";
-  try {
-    const blob = new Blob([JSON.stringify({ format: "riyong-ledger", version: 1, entries: loadEntries() }, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = make("a");
-    link.href = url;
-    link.download = `账本备份-${localDate()}.json`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch {
-    $("backup-error").textContent = "无法读取账本，备份未下载。";
-  }
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (range.type === "today" || range.type === "week") setRange(range.type);
+  else render();
 });
 
-$("backup-file").addEventListener("change", async ({ currentTarget: input }) => {
-  const file = input.files[0];
-  input.value = "";
-  if (!file) return;
-  const button = $("import-backup");
-  $("backup-error").textContent = "";
-  button.disabled = true;
-  try {
-    let imported;
-    try {
-      const backup = JSON.parse(await file.text());
-      if (backup?.format !== "riyong-ledger" || backup.version !== 1) throw new Error();
-      imported = readEntries(backup.entries);
-    } catch {
-      $("backup-error").textContent = "无法识别这份备份，请选择账本导出的 JSON 文件。";
-      return;
-    }
-    let added = [];
-    await changeEntries((previous) => {
-      const existing = new Set(previous.map((entry) => entry.id));
-      added = imported.filter((entry) => !existing.has(entry.id));
-      return [...previous, ...added];
-    });
-    if (demo) enterPersonal();
-    $("backup-dialog").close();
-    render();
-    showToast(added.length ? `已导入 ${added.length} 笔流水` : "这份备份没有新增流水");
-  } catch {
-    $("backup-error").textContent = "无法写入账本，请检查浏览器存储或可用空间。";
-  } finally {
-    button.disabled = false;
-  }
-});
+if (window.visualViewport) {
+  const resizeDrawer = () => {
+    const viewport = window.visualViewport;
+    if (viewport.scale !== 1) return;
+    const covered = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+    $("entry").style.setProperty("--visible-height", `${viewport.height}px`);
+    $("entry").style.setProperty("--keyboard-bottom", `${covered}px`);
+  };
+  window.visualViewport.addEventListener("resize", resizeDrawer);
+  window.visualViewport.addEventListener("scroll", resizeDrawer);
+  resizeDrawer();
+}
 
-wireCalendar("entry-date");
-for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => $(button.dataset.close).close());
-for (const radio of document.querySelectorAll('input[name="entry-type"]')) radio.addEventListener("change", () => selectCategories(radio.value));
-$("add-entry").addEventListener("click", () => openEntry());
-$("previous-day").addEventListener("click", () => moveDay(-1));
-$("next-day").addEventListener("click", () => moveDay(1));
-$("current-date").addEventListener("click", () => {
-  calendarMonth = anchorDate().slice(0, 7);
-  renderCalendar();
-  const navigation = $("date-navigation").getBoundingClientRect();
-  const calendar = $("date-dialog");
-  calendar.style.setProperty("--calendar-y", `${navigation.bottom + 10}px`);
-  calendar.showModal();
-  $("calendar-days").querySelector('[aria-pressed="true"]')?.focus();
-});
-$("calendar-previous-month").addEventListener("click", () => moveCalendarMonth(-1));
-$("calendar-next-month").addEventListener("click", () => moveCalendarMonth(1));
-$("calendar-month").addEventListener("change", ({ target }) => setCalendarMonth(target.value));
-$("calendar-days").addEventListener("click", ({ target }) => {
-  const day = target.closest("button[data-calendar-day]");
-  if (day) selectCalendarPeriod(day.dataset.calendarDay);
-});
-$("calendar-show-month").addEventListener("click", () => selectCalendarPeriod(calendarMonth));
-$("calendar-show-all").addEventListener("click", () => selectCalendarPeriod(""));
-$("filter-button").addEventListener("click", () => {
-  filtersOpen = !filtersOpen;
-  render();
-});
-$("type-filter").addEventListener("change", render);
-$("search").addEventListener("input", render);
-$("start-ledger").addEventListener("click", () => { enterPersonal(); render(); $("add-entry").focus(); });
-$("tools-button").addEventListener("click", () => $("more-dialog").showModal());
-$("show-demo").addEventListener("click", () => {
-  $("more-dialog").close();
-  demo = true;
-  resetFilters();
-  render();
-  $("start-ledger").focus();
-});
-$("stats-button").addEventListener("click", () => {
-  $("more-dialog").close();
-  $("stats-dialog").showModal();
-  render();
-});
-$("backup-button").addEventListener("click", () => {
-  $("more-dialog").close();
-  $("backup-error").textContent = "";
-  $("backup-dialog").showModal();
-});
-$("import-backup").addEventListener("click", () => $("backup-file").click());
-$("delete-entry").addEventListener("click", () => $("delete-dialog").showModal());
-
-render();
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  navigator.serviceWorker.register("./sw.js", { updateViaCache: "none" }).catch(() => {});
+}

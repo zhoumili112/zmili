@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "账本",
+  "short_name": "账本",
+  "description": "记录收支、查看月预算和流水。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#e3edda",
+  "theme_color": "#e3edda",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
