@@ -18,6 +18,7 @@ let view = "list";
 let editing = null;
 let billEditing = null;
 let entryCategory = "";
+let entryAmountField = "entry-amount";
 let quickCategory = "";
 let quickExpression = "";
 let confirmation;
@@ -359,22 +360,30 @@ function setQuickCategory(category) {
   renderQuickAmount();
 }
 
-function changeQuickExpression(key) {
-  if (key === "backspace") quickExpression = quickExpression.slice(0, -1);
-  else {
-    const term = quickExpression.split(/[+-]/).at(-1);
-    let next = quickExpression;
-    if (key === "+" || key === "-") {
-      const complete = quickExpression.replace(/[+-]$/, "");
-      if (!complete) return;
-      next = complete + key;
-    } else if (key === ".") {
-      if (term.includes(".")) return;
-      next += term ? "." : "0.";
-    } else next += key;
-    if (next.length > 60) return;
-    quickExpression = next;
+function keyExpression(expression, key) {
+  if (key === "backspace") return expression.slice(0, -1);
+  let next = expression + key;
+  if ("+-*/".includes(key)) {
+    const complete = expression.replace(/[+*/-]$/, "");
+    if (!complete) return expression;
+    next = complete + key;
+  } else if (key === ".") {
+    const term = expression.split(/[+*/-]/).at(-1);
+    if (term.includes(".")) return expression;
+    if (!term) next = expression + "0.";
   }
+  return next.length <= 60 ? next : expression;
+}
+
+function installKeypad(keypad, onKey) {
+  keypad.prepend($("number-key-template").content.cloneNode(true));
+  for (const key of keypad.querySelectorAll("[data-key]")) {
+    key.addEventListener("click", () => onKey(key.dataset.key));
+  }
+}
+
+function changeQuickExpression(key) {
+  quickExpression = keyExpression(quickExpression, key);
   renderQuickAmount();
 }
 
@@ -423,17 +432,37 @@ function renderCategories(preferred) {
     return item;
   }));
   $("aa-wrap").hidden = type !== "expense";
+  renderAA();
 }
 
 function renderAA() {
-  $("aa-fields").hidden = !$("aa-on").checked;
+  const active = entryType() === "expense" && $("aa-on").checked;
+  $("aa-fields").hidden = !active;
   const entry = state.entries.find(item => item.id === editing);
-  $("aa-status").textContent = entry?.aaRecovered ? "这笔 AA 已收回。" : "";
+  $("aa-status").hidden = !entry?.aaRecovered;
+  if (!active && entryAmountField === "aa-amount") selectEntryAmount($("entry-amount"));
 }
 
-function previewAmount() {
-  const amount = amountCents($("entry-amount").value, true);
-  $("amount-result").textContent = amount === null ? "" : `= ${money(amount)}`;
+function selectEntryAmount(input) {
+  entryAmountField = input.id;
+  $("entry-main-field").classList.toggle("selected-amount", input.id === "entry-amount");
+  $("aa-fields").classList.toggle("selected-amount", input.id === "aa-amount");
+  $("entry-keypad").hidden = false;
+  $("recent-notes").hidden = true;
+}
+
+function previewAmount(input) {
+  const amount = amountCents(input.value, true);
+  const output = $(input.id === "aa-amount" ? "aa-result" : "amount-result");
+  output.textContent = amount !== null && /[+*/-]/.test(input.value) ? `= ${money(amount)}` : "";
+}
+
+function changeEntryExpression(key) {
+  if ($("save-entry").disabled || $("save-another").disabled) return;
+  const input = $(entryAmountField);
+  input.value = keyExpression(input.value, key);
+  $("entry-error").textContent = "";
+  previewAmount(input);
 }
 
 function fillEntry(entry, keepType = false) {
@@ -449,11 +478,11 @@ function fillEntry(entry, keepType = false) {
   $("entry-error").textContent = "";
   $("aa-on").checked = Boolean(entry?.aaCents);
   $("aa-amount").value = entry?.aaCents ? (entry.aaCents / 100).toFixed(2) : "";
+  selectEntryAmount($("entry-amount"));
   renderCategories(entry ? categoryFor(type, entry.category) : undefined);
-  renderAA();
-  previewAmount();
+  previewAmount($("entry-amount"));
+  previewAmount($("aa-amount"));
   const notes = [...new Set([...state.entries].reverse().map(item => item.note.trim()).filter(Boolean))].slice(0, 6);
-  $("recent-notes").hidden = !notes.length;
   $("recent-notes").replaceChildren(...notes.map(note => button(note, () => { $("entry-note").value = note; })));
 }
 
@@ -476,7 +505,7 @@ async function saveEntry(event) {
       const cents = amountCents($("entry-amount").value, true);
       const date = $("entry-date").value;
       const aa = type === "expense" && $("aa-on").checked;
-      const aaCents = aa ? amountCents($("aa-amount").value) : null;
+      const aaCents = aa ? amountCents($("aa-amount").value, true) : null;
       if (cents === null) throw new Error("请输入有效金额或算式，例如 15+8。");
       if (!validDate(date)) throw new Error("请选择有效日期。");
       if (aa && (aaCents === null || aaCents > cents)) throw new Error("待收回金额须大于 0，且不能超过支出。");
@@ -602,6 +631,7 @@ try {
 } catch {
   $("storage-error").hidden = false;
 }
+setQuickCategory(categories.expense[0]);
 render();
 if ($("storage-error").hidden) {
   updateState(previous => localStorage.getItem(storageKey) === null ? previous : undefined)
@@ -628,9 +658,7 @@ $("filter-open").addEventListener("click", () => { $("filters").hidden = !$("fil
 $("category-filter").addEventListener("change", render);
 $("amount-sort").addEventListener("change", render);
 $("quick-form").addEventListener("submit", saveQuickEntry);
-for (const key of $("quick-form").querySelectorAll("[data-key]")) {
-  key.addEventListener("click", () => changeQuickExpression(key.dataset.key));
-}
+installKeypad($("quick-keypad"), changeQuickExpression);
 $("quick-note-toggle").addEventListener("click", ({ currentTarget }) => {
   const note = $("quick-note");
   note.hidden = !note.hidden;
@@ -643,18 +671,34 @@ $("quick-entry").addEventListener("keydown", event => {
   setQuickCategory("");
 });
 $("add-entry").addEventListener("click", () => openEntry());
-$("entry-amount").addEventListener("input", previewAmount);
+installKeypad($("entry-keypad"), changeEntryExpression);
+for (const input of [$("entry-amount"), $("aa-amount")]) {
+  for (const event of ["focus", "click"]) input.addEventListener(event, () => selectEntryAmount(input));
+  input.addEventListener("keydown", event => {
+    if (event.ctrlKey || event.metaKey || event.altKey || !/^[0-9.+*/-]$|^Backspace$/.test(event.key)) return;
+    event.preventDefault();
+    changeEntryExpression(event.key === "Backspace" ? "backspace" : event.key);
+  });
+}
+$("entry-note").addEventListener("focus", () => {
+  $("entry-keypad").hidden = true;
+  $("entry-main-field").classList.remove("selected-amount");
+  $("aa-fields").classList.remove("selected-amount");
+  $("recent-notes").hidden = !$("recent-notes").childElementCount;
+});
+$("entry-note").addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  $(entryAmountField).focus({ preventScroll: true });
+});
 $("entry-form").addEventListener("submit", saveEntry);
-$("aa-on").addEventListener("change", renderAA);
+$("aa-on").addEventListener("change", () => {
+  renderAA();
+  if (!$("aa-fields").hidden) $("aa-amount").focus({ preventScroll: true });
+});
 for (const radio of $("entry-form").querySelectorAll('input[name="entry-type"]')) radio.addEventListener("change", () => renderCategories());
 for (const control of $("entry").querySelectorAll("[data-day]")) control.addEventListener("click", () => {
   $("entry-date").value = shiftDay(localDate(), Number(control.dataset.day));
-});
-for (const control of $("entry").querySelectorAll("[data-operator]")) control.addEventListener("click", () => {
-  const input = $("entry-amount");
-  input.setRangeText(control.dataset.operator, input.selectionStart, input.selectionEnd, "end");
-  input.focus();
-  previewAmount();
 });
 for (const control of document.querySelectorAll("[data-close]")) control.addEventListener("click", () => $(control.dataset.close).close());
 $("tools-open").addEventListener("click", () => $("tools").showModal());
