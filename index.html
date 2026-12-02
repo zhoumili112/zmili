@@ -9,11 +9,9 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=16">
-  <script src="./ledger-data.js?v=16" defer></script>
-  <script src="./cloud-config.js?v=16" defer></script>
-  <script src="./cloud.js?v=16" defer></script>
-  <script src="./app.js?v=16" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=15">
+  <script src="./ledger-data.js?v=15" defer></script>
+  <script src="./app.js?v=15" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -156,35 +154,10 @@
   <dialog id="tools" class="sheet" aria-labelledby="tools-title">
     <header class="dialog-head"><h2 id="tools-title">账本工具</h2><button class="icon" type="button" data-close="tools" aria-label="关闭">×</button></header>
     <div class="tool-list">
-      <button type="button" data-tool="cloud-dialog" aria-haspopup="dialog">账号与云同步 <small class="cloud-menu-status" id="cloud-menu-status">未登录（仅存本地）</small></button>
       <button type="button" data-tool="budget-dialog">月预算设置</button>
       <button type="button" data-tool="bills">固定扣费管理</button>
       <button type="button" data-tool="backup">备份与恢复 <small id="backup-status"></small></button>
     </div>
-  </dialog>
-
-  <dialog id="cloud-dialog" class="sheet" aria-labelledby="cloud-title">
-    <header class="dialog-head"><h2 id="cloud-title">账号与云同步</h2><button class="icon" type="button" data-close="cloud-dialog" aria-label="关闭">×</button></header>
-    <div class="cloud-summary">
-      <strong id="cloud-account">未登录（仅存本地）</strong>
-      <small id="cloud-sync-status" aria-live="polite"></small>
-      <small id="cloud-last-sync"></small>
-    </div>
-    <p id="cloud-config-note" class="hint" hidden>云同步尚未配置，账本可继续在本机使用。</p>
-    <form id="cloud-auth-form" class="cloud-form" novalidate>
-      <div class="view-switch cloud-modes" role="group" aria-label="登录或注册">
-        <button type="button" id="cloud-login-mode" aria-pressed="true">登录</button>
-        <button type="button" id="cloud-register-mode" aria-pressed="false">注册</button>
-      </div>
-      <div><label for="cloud-phone">手机号</label><input id="cloud-phone" type="tel" inputmode="numeric" autocomplete="username" maxlength="11" required></div>
-      <div><label for="cloud-password">密码</label><input id="cloud-password" type="password" autocomplete="current-password" required></div>
-      <button id="cloud-submit" class="primary" type="submit" disabled>登录</button>
-    </form>
-    <div class="cloud-actions" id="cloud-signed-in" hidden>
-      <button type="button" class="primary" id="cloud-sync-now">立即同步</button>
-      <button type="button" class="secondary" id="cloud-sign-out">退出登录</button>
-    </div>
-    <p id="cloud-message" class="error" role="alert"></p>
   </dialog>
 
   <dialog id="budget-dialog" class="sheet" aria-labelledby="budget-title">
