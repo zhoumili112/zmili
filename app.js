@@ -3,11 +3,13 @@
 const $ = id => document.getElementById(id);
 const {
   categories, localDate, currentMonth, utc, shiftDay, shiftMonth, weekStart, daysInMonth, validMonth, validDate,
-  money, id, categoryFor, billDate, actualExpense, totalExpense, amountCents, readEntries, readState,
+  money, id, categoryFor, billDate, actualExpense, totalExpense, amountCents, readEntries,
   freshState, backupData, budgetFor, backupDue, mergeBackup, csv,
+  readSyncedState, trackLedgerChange, mergeCloudLedgers, sameLedgerValue,
 } = ledgerData;
 const legacyKey = "riyong-ledger.entries.v1";
 const storageKey = "riyong-ledger.state.v2";
+const cloudOwnerKey = "riyong-ledger.cloud-owner";
 const started = Date.now();
 const dailyFormat = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 let state = freshState(started);
@@ -46,21 +48,73 @@ const samePayment = (entry, bill, occurrence) => entry.billId === bill.id && ent
 
 function loadState() {
   const current = localStorage.getItem(storageKey);
-  if (current !== null) return readState(JSON.parse(current));
-  const legacy = localStorage.getItem(legacyKey);
-  return freshState(started, legacy === null ? [] : readEntries(JSON.parse(legacy)));
+  const owner = localStorage.getItem(cloudOwnerKey);
+  const legacy = current === null ? localStorage.getItem(legacyKey) : null;
+  const local = readSyncedState(current === null
+    ? freshState(started, legacy === null ? [] : readEntries(JSON.parse(legacy)))
+    : JSON.parse(current));
+  if (!owner) return local;
+  if (local.cloudOwner && local.cloudOwner !== owner) throw new Error("本地账本的账号绑定不一致。");
+  return readSyncedState({ ...local, cloudOwner: owner });
+}
+
+const withLedgerLock = apply => navigator.locks ? navigator.locks.request(legacyKey, apply) : apply();
+
+function writeState(next) {
+  localStorage.setItem(storageKey, JSON.stringify(next));
+  state = next;
 }
 
 async function updateState(update, clearLegacy = false) {
-  const apply = () => {
-    const next = update(clearLegacy ? undefined : loadState());
-    if (!next) return;
-    localStorage.setItem(storageKey, JSON.stringify(next));
-    state = next;
+  const changed = await withLedgerLock(() => {
+    let previous;
+    try { previous = loadState(); }
+    catch (error) {
+      if (!clearLegacy) throw error;
+      let owner = localStorage.getItem(cloudOwnerKey);
+      try { owner ||= JSON.parse(localStorage.getItem(storageKey))?.cloudOwner; } catch {}
+      previous = readSyncedState({ ...freshState(started), cloudOwner: owner });
+    }
+    const next = update(clearLegacy ? undefined : previous);
+    if (!next) return false;
+    writeState(clearLegacy && !previous.cloudOwner ? readSyncedState(next) : trackLedgerChange(previous, next, clearLegacy));
     if (clearLegacy) localStorage.removeItem(legacyKey);
-  };
-  if (navigator.locks) await navigator.locks.request(legacyKey, apply);
-  else apply();
+    return true;
+  });
+  if (changed) cloud.schedule();
+}
+
+const cloud = createLedgerCloud({
+  bindOwner(owner, isCurrent) {
+    return withLedgerLock(() => {
+      if (!isCurrent()) return false;
+      const local = loadState();
+      if (local.cloudOwner && local.cloudOwner !== owner) return false;
+      // Keep the account binding even if an older open tab saves a snapshot without cloud metadata.
+      if (!localStorage.getItem(cloudOwnerKey)) localStorage.setItem(cloudOwnerKey, owner);
+      if (!local.cloudOwner) writeState({ ...local, cloudOwner: owner });
+      return true;
+    });
+  },
+  mergeLocal(owner, remote, isCurrent) {
+    return withLedgerLock(() => {
+      if (!isCurrent()) return null;
+      const local = loadState();
+      if (local.cloudOwner !== owner) return null;
+      if (!remote) return local;
+      const merged = mergeCloudLedgers(local, remote);
+      if (!sameLedgerValue(local, merged)) {
+        writeState(merged);
+        render();
+        if ($("bills").open) renderBills();
+      }
+      return merged;
+    });
+  },
+});
+
+function clearCloudDetail() {
+  return state.cloudOwner ? " 下次同步时，同一账号的云端账本也会清空。" : "";
 }
 
 function toast(message) {
@@ -563,7 +617,7 @@ function openTool(tool) {
   } else if (tool === "bills") {
     resetBillForm();
     renderBills();
-  } else $("backup-error").textContent = "";
+  } else if (tool === "backup") $("backup-error").textContent = "";
   $(tool).showModal();
 }
 
@@ -637,6 +691,7 @@ if ($("storage-error").hidden) {
   updateState(previous => localStorage.getItem(storageKey) === null ? previous : undefined)
     .catch(() => { $("storage-error").hidden = false; });
 }
+cloud.start();
 
 $("prev-month").addEventListener("click", () => moveMonth(-1));
 $("next-month").addEventListener("click", () => moveMonth(1));
@@ -777,7 +832,7 @@ $("delete-entry").addEventListener("click", () => {
     } });
 });
 $("clear-open").addEventListener("click", () => askConfirm({
-  title: "清空本地数据？", detail: "流水、预算和固定扣费都会被删除。请先下载 JSON 备份，以便恢复。",
+  title: "清空本地数据？", detail: "流水、预算和固定扣费都会被删除。请先下载 JSON 备份，以便恢复。" + clearCloudDetail(),
   label: "继续清空", back: "backup", double: true,
   action: async () => {
     await updateState(() => freshState(), true);
@@ -794,7 +849,7 @@ $("confirm-action").addEventListener("click", ({ currentTarget }) => {
   if (confirmation.double && confirmation.step === 1) {
     confirmation.step = 2;
     $("confirm-title").textContent = "再次确认清空";
-    $("confirm-text").textContent = "请确认已备份所需数据。点击「确认清空」将删除当前浏览器中的整个账本。";
+    $("confirm-text").textContent = "请确认已备份所需数据。点击「确认清空」将删除当前浏览器中的整个账本。" + clearCloudDetail();
     currentTarget.textContent = "确认清空";
     return;
   }
@@ -811,6 +866,7 @@ window.addEventListener("storage", event => {
     $("storage-error").hidden = true;
     render();
     if ($("bills").open) renderBills();
+    cloud.schedule();
   } catch {
     $("storage-error").hidden = false;
   }

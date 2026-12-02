@@ -299,6 +299,12 @@ dialog form > input + label, dialog form > select + label { margin-top: 10px; }
 .tool-list, .backup-buttons { display: grid; gap: 6px; margin: 9px 0; }
 .tool-list button { min-height: 44px; text-align: left; padding: 6px 9px; border: 1px solid var(--line); border-radius: 10px; background: #f4f8f1; color: var(--ink); }
 .tool-list small { float: right; color: var(--red); }
+.tool-list .cloud-menu-status { display: block; float: none; margin-top: 2px; color: var(--muted); overflow-wrap: anywhere; }
+.cloud-summary { display: grid; gap: 3px; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+.cloud-summary small { color: var(--muted); }
+.cloud-summary small:empty { display: none; }
+.cloud-form, .cloud-actions { display: grid; gap: 9px; margin-top: 12px; }
+.cloud-modes, .cloud-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .bill-row { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .bill-row div { display: grid; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .bill-row small, .hint { color: var(--muted); font-size: .8125rem; }

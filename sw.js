@@ -1,9 +1,9 @@
 "use strict";
 
 const prefix = "zmili-app-shell-";
-const cacheName = prefix + "15";
-const home = new URL("./index.html?v=15", self.registration.scope).href;
-const assetUrls = ["./styles.css?v=15", "./ledger-data.js?v=15", "./app.js?v=15", "./manifest.json",
+const cacheName = prefix + "16";
+const home = new URL("./index.html?v=16", self.registration.scope).href;
+const assetUrls = ["./styles.css?v=16", "./ledger-data.js?v=16", "./app.js?v=16", "./cloud.js?v=16", "./cloud-config.js?v=16", "./manifest.json",
   "./icon-192.png", "./icon-512.png"].map(path => new URL(path, self.registration.scope).href);
 
 self.addEventListener("install", event => {
@@ -17,7 +17,9 @@ self.addEventListener("activate", event => {
 });
 self.addEventListener("fetch", event => {
   const request = event.request;
-  if (request.method !== "GET" || !request.url.startsWith(self.registration.scope)) return;
+  // Supabase and the CDN are cross-origin and go directly to the network.
+  if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin
+    || !request.url.startsWith(self.registration.scope)) return;
   if (request.mode === "navigate") {
     event.respondWith(fetch(request, { cache: "no-cache" }).catch(() => caches.match(home, { cacheName })));
   } else if (assetUrls.includes(request.url)) {

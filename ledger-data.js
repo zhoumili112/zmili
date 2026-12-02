@@ -149,6 +149,79 @@ const ledgerData = (() => {
       lastCategory, lastBackup: data.lastBackup, added: data.added };
   }
 
+  const sameLedgerValue = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+  const sortedRecord = entries => Object.fromEntries([...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+
+  function readSyncedState(data, fallback = 0) {
+    const state = readState(data);
+    const sync = data.sync ?? { updatedAt: fallback, configAt: fallback, clearedAt: 0,
+      entryAt: Object.fromEntries(state.entries.map(entry => [entry.id, fallback])) };
+    if (!record(sync) || ![sync.updatedAt, sync.configAt, sync.clearedAt].every(nonnegative)
+      || !record(sync.entryAt) || Object.entries(sync.entryAt).some(([key, value]) => !validId(key) || !nonnegative(value))) {
+      throw new Error("账本同步数据格式无效。");
+    }
+    const cloudOwner = data.cloudOwner ?? "";
+    if (typeof cloudOwner !== "string" || (cloudOwner && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(cloudOwner))) {
+      throw new Error("账号数据格式无效。");
+    }
+    return { ...state, budgets: sortedRecord(Object.entries(state.budgets)), cloudOwner,
+      sync: { updatedAt: sync.updatedAt, configAt: sync.configAt, clearedAt: sync.clearedAt, entryAt: sortedRecord(Object.entries(sync.entryAt)) } };
+  }
+
+  function trackLedgerChange(previous, next, clear = false, now = Date.now()) {
+    const sync = previous.sync;
+    const stamp = Math.max(now, sync.updatedAt + 1);
+    const before = new Map(previous.entries.map(entry => [entry.id, entry]));
+    const after = new Map(next.entries.map(entry => [entry.id, entry]));
+    const versions = new Map(clear ? [] : Object.entries(sync.entryAt));
+    let changed = clear;
+    if (!clear) {
+      for (const key of new Set([...before.keys(), ...after.keys()])) {
+        if (sameLedgerValue(before.get(key), after.get(key))) continue;
+        versions.set(key, stamp);
+        changed = true;
+      }
+    }
+    const configChanged = clear || !sameLedgerValue(previous.budgets, next.budgets) || !sameLedgerValue(previous.bills, next.bills);
+    const metaChanged = previous.since !== next.since || previous.lastBackup !== next.lastBackup || previous.added !== next.added
+      || !sameLedgerValue(previous.lastCategory, next.lastCategory);
+    return readSyncedState({ ...next, cloudOwner: previous.cloudOwner, sync: {
+      updatedAt: changed || configChanged || metaChanged ? stamp : sync.updatedAt,
+      configAt: configChanged ? stamp : sync.configAt, clearedAt: clear ? stamp : sync.clearedAt, entryAt: sortedRecord(versions),
+    } });
+  }
+
+  function mergeCloudLedgers(local, remote) {
+    if (!local.entries.length && !local.bills.length && !Object.keys(local.budgets).length
+      && !local.sync.configAt && !local.sync.clearedAt && !Object.keys(local.sync.entryAt).length) {
+      return { ...remote, cloudOwner: local.cloudOwner };
+    }
+    const recent = local.sync.updatedAt > remote.sync.updatedAt ? local : remote;
+    const other = recent === local ? remote : local;
+    const config = local.sync.configAt > remote.sync.configAt ? local : remote;
+    const clearedAt = Math.max(local.sync.clearedAt, remote.sync.clearedAt);
+    const all = ledger => new Map(ledger.entries.map(entry => [entry.id, entry]));
+    const first = all(recent);
+    const second = all(other);
+    const keys = new Set([...first.keys(), ...second.keys(), ...Object.keys(recent.sync.entryAt), ...Object.keys(other.sync.entryAt)]);
+    const entries = [];
+    const versions = new Map();
+    const time = (ledger, key, value) => Object.hasOwn(ledger.sync.entryAt, key) ? ledger.sync.entryAt[key] : value ? 0 : -1;
+    for (const key of keys) {
+      const a = first.get(key);
+      const b = second.get(key);
+      const aTime = time(recent, key, a);
+      const bTime = time(other, key, b);
+      const newest = Math.max(aTime, bTime);
+      if (clearedAt && newest <= clearedAt) continue;
+      const entry = aTime === bTime ? (a && b ? a : undefined) : aTime > bTime ? a : b;
+      if (entry) entries.push(entry);
+      versions.set(key, newest);
+    }
+    return readSyncedState({ ...recent, entries, budgets: config.budgets, bills: config.bills, cloudOwner: local.cloudOwner,
+      sync: { updatedAt: recent.sync.updatedAt, configAt: config.sync.configAt, clearedAt, entryAt: sortedRecord(versions) } });
+  }
+
   function budgetFor(state, month, today, draftExpense = 0) {
     const entries = state.entries.filter(entry => entry.date.startsWith(month) && entry.date <= today);
     const limit = state.budgets[month];
@@ -196,7 +269,8 @@ const ledgerData = (() => {
 
   return { categories, localDate, currentMonth, utc, shiftDay, shiftMonth, weekStart, daysInMonth, validMonth, validDate,
     money, id, categoryFor, billDate, actualExpense, totalExpense, totalIncome, amountCents, readEntries, readState,
-    freshState, backupData, budgetFor, backupDue, mergeBackup, csv };
+    freshState, backupData, budgetFor, backupDue, mergeBackup, csv,
+    readSyncedState, trackLedgerChange, mergeCloudLedgers, sameLedgerValue };
 })();
 
 if (typeof module !== "undefined") module.exports = ledgerData;
