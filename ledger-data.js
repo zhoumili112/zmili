@@ -149,13 +149,16 @@ const ledgerData = (() => {
       lastCategory, lastBackup: data.lastBackup, added: data.added };
   }
 
-  function budgetFor(state, month, today) {
+  function budgetFor(state, month, today, draftExpense = 0) {
     const entries = state.entries.filter(entry => entry.date.startsWith(month) && entry.date <= today);
     const limit = state.budgets[month];
     const expense = totalExpense(entries);
-    const remaining = limit === undefined ? totalIncome(entries) - expense : limit - expense;
+    const balance = (limit ?? totalIncome(entries)) - expense;
+    const remaining = balance - draftExpense;
+    // Without a budget, the tank starts half full. Use at least ¥100 to scale its temporary drop.
+    const ratio = limit ? remaining / limit : .5 * (1 - draftExpense / Math.max(balance, 10_000));
     const days = today.startsWith(month) ? daysInMonth(month) - Number(today.slice(-2)) + 1 : 0;
-    return { limit, remaining, days, ratio: limit ? Math.min(1, Math.max(0, remaining / limit)) : .5,
+    return { limit, remaining, days, ratio: Math.min(1, Math.max(0, ratio)),
       daily: limit && days ? Math.max(0, remaining) / days : null,
       tone: limit && remaining < 0 ? "over" : limit && remaining / limit < .2 ? "low" : "normal" };
   }

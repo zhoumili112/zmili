@@ -9,9 +9,9 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icon-192.png">
   <link rel="apple-touch-icon" href="./icon-192.png">
-  <link rel="stylesheet" href="./styles.css?v=12">
-  <script src="./ledger-data.js?v=12" defer></script>
-  <script src="./app.js?v=12" defer></script>
+  <link rel="stylesheet" href="./styles.css?v=13">
+  <script src="./ledger-data.js?v=13" defer></script>
+  <script src="./app.js?v=13" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -28,11 +28,37 @@
         </button>
         <button id="next-month" class="icon" type="button" aria-label="下个月">›</button>
       </header>
-      <div class="budget-number" aria-live="polite"><span id="budget-label"></span><strong id="budget-value"></strong></div>
+      <div class="budget-number" aria-live="polite">
+        <span id="budget-label"></span>
+        <div class="budget-value-row"><strong id="budget-value"></strong><small id="budget-preview" hidden></small></div>
+      </div>
       <button id="budget-daily" class="budget-pill" type="button" aria-haspopup="dialog" aria-controls="budget-dialog" title="月预算设置"></button>
     </section>
 
-    <div class="quick-expenses" id="quick-expenses" role="group" aria-label="快速记支出"></div>
+    <section id="quick-entry" aria-label="快速记支出">
+      <div class="quick-expenses" id="quick-expenses" role="group" aria-label="支出分类"></div>
+      <div class="quick-panel" id="quick-panel" inert>
+        <div class="quick-panel-inner">
+          <form class="quick-card" id="quick-form">
+            <fieldset id="quick-controls">
+              <legend class="sr-only">快捷记账数字键盘</legend>
+              <div class="quick-amount">
+                <div class="quick-value"><span aria-hidden="true">¥</span><output id="quick-amount" aria-label="支出金额（元）"></output></div>
+                <button type="button" class="quick-note-toggle" id="quick-note-toggle" aria-label="备注" aria-expanded="false" aria-controls="quick-note">✎</button>
+              </div>
+              <input type="text" id="quick-note" aria-label="备注（选填）" autocomplete="off" maxlength="100" enterkeyhint="done" hidden>
+              <div class="quick-keys">
+                <button type="button" data-key="1">1</button><button type="button" data-key="2">2</button><button type="button" data-key="3">3</button><button type="button" class="quick-action" data-key="backspace" aria-label="退格">⌫</button>
+                <button type="button" data-key="4">4</button><button type="button" data-key="5">5</button><button type="button" data-key="6">6</button><button type="button" class="quick-action" data-key="+" aria-label="加">+</button>
+                <button type="button" data-key="7">7</button><button type="button" data-key="8">8</button><button type="button" data-key="9">9</button><button type="button" class="quick-action" data-key="-" aria-label="减">−</button>
+                <button type="button" data-key="0">0</button><button type="button" data-key="." aria-label="小数点">.</button><button type="submit" class="primary quick-save" aria-label="确认记账">✓</button>
+              </div>
+              <p class="error" id="quick-error" role="alert"></p>
+            </fieldset>
+          </form>
+        </div>
+      </div>
+    </section>
 
     <section class="ledger" aria-label="账本明细">
       <header class="ledger-header">
@@ -85,19 +111,19 @@
     <form id="entry-form">
       <div class="entry-body">
         <header class="dialog-head"><h2 id="entry-title">记一笔</h2><button class="icon" type="button" data-close="entry" aria-label="关闭">×</button></header>
-        <fieldset class="type-picker" data-full-entry><legend class="sr-only">收支类型</legend>
+        <fieldset class="type-picker"><legend class="sr-only">收支类型</legend>
           <label><input type="radio" name="entry-type" value="expense" checked>支出</label>
           <label><input type="radio" name="entry-type" value="income">收入</label>
         </fieldset>
         <label for="entry-amount">金额（元）</label>
-        <div class="amount-field"><span aria-hidden="true">¥</span><input id="entry-amount" type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off" placeholder="0.00 或 15+8" maxlength="60" required autofocus></div>
+        <div class="amount-field"><span aria-hidden="true">¥</span><input id="entry-amount" type="text" inputmode="decimal" enterkeyhint="next" autocomplete="off" maxlength="60" required autofocus></div>
         <div class="amount-meta"><div class="operators" aria-label="金额算符"><button type="button" data-operator="+">+</button><button type="button" data-operator="-">−</button><button type="button" data-operator="*">×</button><button type="button" data-operator="/">÷</button><button type="button" data-operator=".">.</button></div><output id="amount-result" for="entry-amount" aria-live="polite"></output></div>
-        <fieldset class="category-picker" data-full-entry><legend>分类</legend><div id="entry-categories" class="chips"></div></fieldset>
-        <div class="entry-date-row" data-full-entry><label for="entry-date">记账日期</label><input id="entry-date" type="date" min="1900-01-01" required></div>
-        <div class="chips quick-date" aria-label="快捷记账日期" data-full-entry><button type="button" data-day="-1">昨天</button><button type="button" data-day="-2">前天</button></div>
+        <fieldset class="category-picker"><legend>分类</legend><div id="entry-categories" class="chips"></div></fieldset>
+        <div class="entry-date-row"><label for="entry-date">记账日期</label><input id="entry-date" type="date" min="1900-01-01" required></div>
+        <div class="chips quick-date" aria-label="快捷记账日期"><button type="button" data-day="-1">昨天</button><button type="button" data-day="-2">前天</button></div>
         <label for="entry-note">备注（选填）</label><input id="entry-note" type="text" autocomplete="off" maxlength="100" placeholder="例如：宿舍楼下的午饭">
-        <div id="recent-notes" class="chips recent-notes" aria-label="常用备注" data-full-entry hidden></div>
-        <div id="aa-wrap" class="aa-wrap" data-full-entry>
+        <div id="recent-notes" class="chips recent-notes" aria-label="常用备注" hidden></div>
+        <div id="aa-wrap" class="aa-wrap">
           <label class="aa-switch"><input id="aa-on" type="checkbox" role="switch" aria-controls="aa-fields">AA 垫付</label>
           <div id="aa-fields" hidden><label for="aa-amount">待收回金额（元）</label><input id="aa-amount" type="text" inputmode="decimal" maxlength="18" placeholder="0.00"><p class="hint" id="aa-status"></p></div>
         </div>
@@ -105,7 +131,7 @@
       </div>
       <footer class="entry-footer">
         <button type="button" id="delete-entry" class="danger-link" hidden>删除此笔</button>
-        <div class="entry-buttons"><button class="secondary" type="submit" id="save-another" data-full-entry>再记一笔</button><button class="primary" type="submit" id="save-entry">保存流水</button></div>
+        <div class="entry-buttons"><button class="secondary" type="submit" id="save-another">再记一笔</button><button class="primary" type="submit" id="save-entry">保存流水</button></div>
       </footer>
     </form>
   </dialog>

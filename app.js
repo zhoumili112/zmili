@@ -18,6 +18,8 @@ let view = "list";
 let editing = null;
 let billEditing = null;
 let entryCategory = "";
+let quickCategory = "";
+let quickExpression = "";
 let confirmation;
 let toastTimer;
 
@@ -92,8 +94,9 @@ function entriesInRange() {
 
 function renderBudget() {
   const today = localDate();
-  const budget = budgetFor(state, month, today);
-  const active = month === currentMonth();
+  const active = month === today.slice(0, 7);
+  const draft = active && quickCategory ? amountCents(quickExpression.replace(/[+-]$/, ""), true) || 0 : 0;
+  const budget = budgetFor(state, month, today, draft);
   $("month-title").textContent = monthLabel(month);
   $("range-title").textContent = { today: "今天", week: "本周", month: "整月", all: "全部", day: dayLabel(range.date) }[range.type];
   $("prev-month").disabled = month <= "1900-01";
@@ -102,10 +105,12 @@ function renderBudget() {
     : budget.remaining < 0 ? (active ? "本月超支" : "当月超支") : active ? "本月还剩" : "当月还剩";
   const amount = money(budget.limit && budget.remaining < 0 ? -budget.remaining : budget.remaining);
   $("budget-value").textContent = amount;
+  $("budget-preview").hidden = !draft;
+  $("budget-preview").textContent = draft ? `−${money(draft)}` : "";
   $("budget").dataset.wide = String(amount.length > 12);
   $("budget").dataset.tone = budget.tone;
   $("budget").dataset.high = String(budget.ratio > .53);
-  $("budget").style.setProperty("--level", `${budget.tone === "over" ? 7 : budget.ratio * 100}%`);
+  $("budget").style.setProperty("--level", `${Math.max(7, budget.ratio * 100)}%`);
   $("budget-daily").textContent = budget.limit === undefined ? (active ? `未设预算 · 剩余 ${budget.days} 天` : "未设预算")
     : active ? `日均可用 ¥${dailyFormat.format(budget.daily / 100)} · 剩余 ${budget.days} 天` : "本月周期已结束";
 }
@@ -331,6 +336,81 @@ function setView(next) {
   render();
 }
 
+function renderQuickAmount() {
+  $("quick-amount").value = quickExpression.replaceAll("-", "−");
+  $("quick-error").textContent = "";
+  renderBudget();
+}
+
+function setQuickCategory(category) {
+  for (const shortcut of $("quick-expenses").children) {
+    if (!category && shortcut.textContent === quickCategory) shortcut.focus({ preventScroll: true });
+    shortcut.setAttribute("aria-expanded", String(shortcut.textContent === category));
+  }
+  quickCategory = category;
+  $("budget").dataset.composing = String(Boolean(category));
+  $("quick-panel").inert = !category;
+  if (!category) {
+    quickExpression = "";
+    $("quick-form").reset();
+    $("quick-note").hidden = true;
+    $("quick-note-toggle").setAttribute("aria-expanded", "false");
+  } else if (month !== currentMonth()) setRange("today");
+  renderQuickAmount();
+}
+
+function changeQuickExpression(key) {
+  if (key === "backspace") quickExpression = quickExpression.slice(0, -1);
+  else {
+    const term = quickExpression.split(/[+-]/).at(-1);
+    let next = quickExpression;
+    if (key === "+" || key === "-") {
+      const complete = quickExpression.replace(/[+-]$/, "");
+      if (!complete) return;
+      next = complete + key;
+    } else if (key === ".") {
+      if (term.includes(".")) return;
+      next += term ? "." : "0.";
+    } else next += key;
+    if (next.length > 60) return;
+    quickExpression = next;
+  }
+  renderQuickAmount();
+}
+
+function saveTransaction({ type, selected, cents, date, note, editingId = null, aaCents = null }) {
+  return updateState(previous => {
+    const existing = previous.entries.find(entry => entry.id === editingId);
+    if (editingId && !existing) throw new Error("这笔流水已被删除。");
+    const category = existing?.type === type && categoryFor(type, existing.category) === selected ? existing.category : selected;
+    const item = { id: editingId || id(), type, category, cents, date, note };
+    if (aaCents !== null) Object.assign(item, { aaCents, aaRecovered: Boolean(existing?.aaRecovered && existing.aaCents === aaCents) });
+    if (existing?.billId) Object.assign(item, { billId: existing.billId, billMonth: existing.billMonth });
+    const entries = editingId ? previous.entries.map(entry => entry.id === editingId ? item : entry) : [...previous.entries, item];
+    return { ...previous, entries, added: previous.added + (editingId ? 0 : 1), lastCategory: { ...previous.lastCategory, [type]: selected } };
+  });
+}
+
+function renderSavedDate(date) {
+  const today = localDate();
+  if (date <= today && !entriesInRange().some(entry => entry.date === date)) setRange(date === today ? "today" : "day", date);
+  else render();
+}
+
+function saveQuickEntry(event) {
+  event.preventDefault();
+  if (!quickCategory) return;
+  operate($("quick-controls"), async () => {
+    const cents = amountCents(quickExpression, true);
+    if (cents === null) throw new Error("请输入大于 0 的金额或完整算式。");
+    const date = localDate();
+    await saveTransaction({ type: "expense", selected: quickCategory, cents, date, note: $("quick-note").value.trim() });
+    setQuickCategory("");
+    renderSavedDate(date);
+    toast("流水已保存");
+  }, message => { $("quick-error").textContent = message; });
+}
+
 function renderCategories(preferred) {
   const type = entryType();
   entryCategory = preferred || state.lastCategory[type] || categories[type][0];
@@ -356,12 +436,12 @@ function previewAmount() {
   $("amount-result").textContent = amount === null ? "" : `= ${money(amount)}`;
 }
 
-function fillEntry(entry, keepType = false, quickCategory) {
+function fillEntry(entry, keepType = false) {
   const type = entry?.type || (keepType ? entryType() : "expense");
   editing = entry?.id || null;
   $("entry-form").reset();
   $("entry-form").elements["entry-type"].value = type;
-  $("entry-title").textContent = entry ? "编辑流水" : quickCategory ? `${quickCategory}支出` : "记一笔";
+  $("entry-title").textContent = entry ? "编辑流水" : "记一笔";
   $("delete-entry").hidden = !entry;
   $("entry-amount").value = entry ? (entry.cents / 100).toFixed(2) : "";
   $("entry-date").value = entry?.date || localDate();
@@ -369,7 +449,7 @@ function fillEntry(entry, keepType = false, quickCategory) {
   $("entry-error").textContent = "";
   $("aa-on").checked = Boolean(entry?.aaCents);
   $("aa-amount").value = entry?.aaCents ? (entry.aaCents / 100).toFixed(2) : "";
-  renderCategories(entry ? categoryFor(type, entry.category) : quickCategory);
+  renderCategories(entry ? categoryFor(type, entry.category) : undefined);
   renderAA();
   previewAmount();
   const notes = [...new Set([...state.entries].reverse().map(item => item.note.trim()).filter(Boolean))].slice(0, 6);
@@ -377,10 +457,8 @@ function fillEntry(entry, keepType = false, quickCategory) {
   $("recent-notes").replaceChildren(...notes.map(note => button(note, () => { $("entry-note").value = note; })));
 }
 
-function openEntry(entry, quickCategory) {
-  $("entry").dataset.mode = quickCategory ? "quick" : "full";
-  $("save-another").type = quickCategory ? "button" : "submit";
-  fillEntry(entry, false, quickCategory);
+function openEntry(entry) {
+  fillEntry(entry);
   $("entry").showModal();
   $("entry-amount").focus();
 }
@@ -396,27 +474,14 @@ async function saveEntry(event) {
     await operate(control, async () => {
       const type = entryType();
       const cents = amountCents($("entry-amount").value, true);
-      const date = $("entry").dataset.mode === "quick" ? localDate() : $("entry-date").value;
+      const date = $("entry-date").value;
       const aa = type === "expense" && $("aa-on").checked;
       const aaCents = aa ? amountCents($("aa-amount").value) : null;
       if (cents === null) throw new Error("请输入有效金额或算式，例如 15+8。");
       if (!validDate(date)) throw new Error("请选择有效日期。");
       if (aa && (aaCents === null || aaCents > cents)) throw new Error("待收回金额须大于 0，且不能超过支出。");
-      const editingId = editing;
-      const selected = entryCategory;
-      const note = $("entry-note").value.trim();
-      await updateState(previous => {
-        const existing = previous.entries.find(entry => entry.id === editingId);
-        if (editingId && !existing) throw new Error("这笔流水已被删除。");
-        const category = existing?.type === type && categoryFor(type, existing.category) === selected ? existing.category : selected;
-        const item = { id: editingId || id(), type, category, cents, date, note };
-        if (aa) Object.assign(item, { aaCents, aaRecovered: Boolean(existing?.aaRecovered && existing.aaCents === aaCents) });
-        if (existing?.billId) Object.assign(item, { billId: existing.billId, billMonth: existing.billMonth });
-        const entries = editingId ? previous.entries.map(entry => entry.id === editingId ? item : entry) : [...previous.entries, item];
-        return { ...previous, entries, added: previous.added + (editingId ? 0 : 1), lastCategory: { ...previous.lastCategory, [type]: selected } };
-      });
-      if (date <= localDate() && !entriesInRange().some(entry => entry.date === date)) setRange(date === localDate() ? "today" : "day", date);
-      else render();
+      await saveTransaction({ type, selected: entryCategory, cents, date, note: $("entry-note").value.trim(), editingId: editing, aaCents });
+      renderSavedDate(date);
       if (another) {
         fillEntry(undefined, true);
         $("entry").querySelector(".entry-body").scrollTop = 0;
@@ -525,8 +590,11 @@ function setupFilters() {
 
 setupFilters();
 $("quick-expenses").replaceChildren(...categories.expense.map(category => {
-  const shortcut = button(category, () => openEntry(undefined, category));
-  shortcut.setAttribute("aria-haspopup", "dialog");
+  const shortcut = button(category, () => {
+    if (!$("quick-controls").disabled) setQuickCategory(quickCategory === category ? "" : category);
+  });
+  shortcut.setAttribute("aria-controls", "quick-panel");
+  shortcut.setAttribute("aria-expanded", "false");
   return shortcut;
 }));
 try {
@@ -559,6 +627,21 @@ $("view-stats").addEventListener("click", () => setView("stats"));
 $("filter-open").addEventListener("click", () => { $("filters").hidden = !$("filters").hidden; render(); });
 $("category-filter").addEventListener("change", render);
 $("amount-sort").addEventListener("change", render);
+$("quick-form").addEventListener("submit", saveQuickEntry);
+for (const key of $("quick-form").querySelectorAll("[data-key]")) {
+  key.addEventListener("click", () => changeQuickExpression(key.dataset.key));
+}
+$("quick-note-toggle").addEventListener("click", ({ currentTarget }) => {
+  const note = $("quick-note");
+  note.hidden = !note.hidden;
+  currentTarget.setAttribute("aria-expanded", String(!note.hidden));
+  if (!note.hidden) note.focus({ preventScroll: true });
+});
+$("quick-entry").addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !quickCategory || $("quick-controls").disabled) return;
+  event.preventDefault();
+  setQuickCategory("");
+});
 $("add-entry").addEventListener("click", () => openEntry());
 $("entry-amount").addEventListener("input", previewAmount);
 $("entry-form").addEventListener("submit", saveEntry);
